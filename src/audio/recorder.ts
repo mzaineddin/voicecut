@@ -87,10 +87,13 @@ export class VoiceRecorder {
 
   private async ensureStream(noiseSuppression: boolean): Promise<MediaStream> {
     if (this.isStreamAlive() && this.streamNoiseSuppression === noiseSuppression) {
+      setIOSAudioSession('auto');
       return this.stream!;
     }
 
-    this.releaseStream();
+    this.releaseStream(false);
+    // Guarantee iOS audioSession is strictly 'auto' right before getUserMedia()!
+    setIOSAudioSession('auto');
 
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
       throw new Error('Dein Browser unterstützt keine Mikrofonaufnahme (getUserMedia fehlt).');
@@ -444,7 +447,7 @@ export class VoiceRecorder {
     }
   }
 
-  public releaseStream(): void {
+  public releaseStream(switchToPlayback = true): void {
     this.stopMeterLoop();
     try {
       this.sourceNode?.disconnect();
@@ -477,7 +480,9 @@ export class VoiceRecorder {
         void ctxToClose.close().catch(() => {});
       }
     }
-    setIOSAudioSession('playback');
+    if (switchToPlayback) {
+      setIOSAudioSession('playback');
+    }
   }
 
   public dispose(): void {
