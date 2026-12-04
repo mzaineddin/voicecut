@@ -29,7 +29,7 @@ interface SettingsSheetProps {
   onClose: () => void;
 }
 
-const PRESET_ORDER: VoicePreset[] = ['original', 'studio', 'deep', 'soft'];
+const PRESET_ORDER: VoicePreset[] = ['original', 'studio', 'deep', 'soft', 'male', 'female'];
 
 export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   theme,

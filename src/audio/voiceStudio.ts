@@ -157,6 +157,139 @@ function fftRadix2(re: Float32Array, im: Float32Array, inverse = false): void {
 }
 
 /**
+ * High-quality Catmull-Rom cubic interpolation resampling to target length.
+ */
+function resampleCubic(samples: Float32Array, targetLength: number): Float32Array {
+  const out = new Float32Array(targetLength);
+  const srcLen = samples.length;
+  if (srcLen === 0 || targetLength === 0) return out;
+  const ratio = (srcLen - 1) / Math.max(1, targetLength - 1);
+
+  for (let i = 0; i < targetLength; i++) {
+    const pos = i * ratio;
+    const idx = Math.floor(pos);
+    const t = pos - idx;
+
+    const p0 = samples[Math.max(0, idx - 1)];
+    const p1 = samples[Math.min(srcLen - 1, idx)];
+    const p2 = samples[Math.min(srcLen - 1, idx + 1)];
+    const p3 = samples[Math.min(srcLen - 1, idx + 2)];
+
+    const t2 = t * t;
+    const t3 = t2 * t;
+    out[i] =
+      0.5 *
+      (2 * p1 +
+        (-p0 + p2) * t +
+        (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 +
+        (-p0 + 3 * p1 - 3 * p2 + p3) * t3);
+  }
+  return out;
+}
+
+/**
+ * Phase-aligned WSOLA (Waveform Similarity Overlap-Add) pitch shifter.
+ * Preserves exact duration and speaking speed while smoothly shifting pitch
+ * by aligning overlapping frames via cross-correlation (eliminates metallic/robotic phasing).
+ */
+export function pitchShiftWSOLA(
+  samples: Float32Array,
+  sampleRate: number,
+  semitones: number,
+): Float32Array {
+  if (samples.length < 2048 || Math.abs(semitones) < 0.05) return samples;
+
+  const pitchFactor = Math.pow(2, semitones / 12);
+  // Step 1: Time-stretch by `pitchFactor` using WSOLA
+  const winLen = Math.max(512, Math.round(sampleRate * 0.028)); // 28ms frame
+  const synHop = Math.floor(winLen / 2); // 50% overlap (14ms)
+  const anaHop = Math.max(64, Math.round(synHop / pitchFactor));
+  const searchRadius = Math.max(64, Math.round(sampleRate * 0.008)); // +/- 8ms phase search
+
+  const stretchedLen = Math.max(winLen, Math.round(samples.length * pitchFactor));
+  const stretched = new Float32Array(stretchedLen);
+  const norm = new Float32Array(stretchedLen);
+
+  // Hann window (perfect COLA at 50% overlap)
+  const win = new Float32Array(winLen);
+  for (let i = 0; i < winLen; i++) {
+    win[i] = 0.5 * (1 - Math.cos((2 * Math.PI * i) / winLen));
+  }
+
+  // Copy first frame directly
+  for (let i = 0; i < winLen && i < samples.length && i < stretchedLen; i++) {
+    stretched[i] += samples[i] * win[i];
+    norm[i] += win[i];
+  }
+
+  let prevBestAnaPos = 0;
+  let outPos = synHop;
+  let frameIndex = 1;
+
+  while (outPos + winLen <= stretchedLen) {
+    const targetAnaPos = Math.round(frameIndex * anaHop);
+    if (targetAnaPos >= samples.length - winLen) break;
+
+    // Ideal natural continuation from the previous frame's actual chosen position
+    const refPos = prevBestAnaPos + synHop;
+    let bestOffset = 0;
+
+    if (refPos + synHop < samples.length) {
+      let bestCorr = -Infinity;
+      const minDelta = Math.max(-searchRadius, -targetAnaPos);
+      const maxDelta = Math.min(searchRadius, samples.length - winLen - targetAnaPos);
+
+      // Coarse-to-fine cross-correlation (stride 4 then refine +/- 3) for fast iPhone performance
+      for (let delta = minDelta; delta <= maxDelta; delta += 4) {
+        const candPos = targetAnaPos + delta;
+        let corr = 0;
+        for (let k = 0; k < synHop; k += 4) {
+          corr += samples[refPos + k] * samples[candPos + k];
+        }
+        if (corr > bestCorr) {
+          bestCorr = corr;
+          bestOffset = delta;
+        }
+      }
+
+      const refineStart = Math.max(minDelta, bestOffset - 3);
+      const refineEnd = Math.min(maxDelta, bestOffset + 3);
+      for (let delta = refineStart; delta <= refineEnd; delta++) {
+        const candPos = targetAnaPos + delta;
+        let corr = 0;
+        for (let k = 0; k < synHop; k += 2) {
+          corr += samples[refPos + k] * samples[candPos + k];
+        }
+        if (corr > bestCorr) {
+          bestCorr = corr;
+          bestOffset = delta;
+        }
+      }
+    }
+
+    const chosenPos = Math.max(0, Math.min(samples.length - winLen, targetAnaPos + bestOffset));
+    prevBestAnaPos = chosenPos;
+
+    for (let i = 0; i < winLen; i++) {
+      stretched[outPos + i] += samples[chosenPos + i] * win[i];
+      norm[outPos + i] += win[i];
+    }
+
+    outPos += synHop;
+    frameIndex++;
+  }
+
+  for (let i = 0; i < stretchedLen; i++) {
+    if (norm[i] > 1e-4) {
+      stretched[i] /= norm[i];
+    }
+  }
+
+  // Step 2: Cubic resample back to exact original length -> shifts pitch by `pitchFactor`!
+  return resampleCubic(stretched, samples.length);
+}
+
+/**
  * Adaptive STFT Wiener-style ambient noise reduction.
  * Automatically estimates steady ambient background noise (fans, room hum, street noise)
  * from the quietest frames and attenuates it cleanly without robotic/underwater artifacts.
@@ -208,7 +341,7 @@ export function removeAmbientNoise(samples: Float32Array, sampleRate: number): F
     frameIm[f] = im;
   }
 
-  // Estimate noise profile from the quietest 18% of frames (minimum 3 frames)
+  // Estimate noise profile from the quietest 18% of frames (minimum 2 frames)
   const sortedIndices = Array.from({ length: numFrames }, (_, i) => i).sort(
     (a, b) => frameEnergies[a] - frameEnergies[b],
   );
@@ -219,7 +352,6 @@ export function removeAmbientNoise(samples: Float32Array, sampleRate: number): F
   let usedQuiet = 0;
   for (let k = 0; k < quietCount; k++) {
     const idx = sortedIndices[k];
-    // Never mistake loud continuous speech for background noise
     if (frameEnergies[idx] <= medianEnergy * 0.65 || usedQuiet < 2) {
       const m = frameMags[idx];
       for (let b = 0; b < numBins; b++) {
@@ -231,14 +363,14 @@ export function removeAmbientNoise(samples: Float32Array, sampleRate: number): F
 
   if (usedQuiet === 0) return hp;
   for (let b = 0; b < numBins; b++) {
-    noiseProfile[b] = (noiseProfile[b] / usedQuiet) * 1.35;
+    noiseProfile[b] = (noiseProfile[b] / usedQuiet) * 1.4;
   }
 
-  // Smooth Wiener attenuation with gentle gain floor (0.18) to avoid robotic musical noise
+  // Smooth Wiener attenuation with gentle gain floor (0.16) to avoid robotic musical noise
   const out = new Float32Array(hp.length);
   const norm = new Float32Array(hp.length);
   const prevGain = new Float32Array(numBins).fill(1);
-  const gainFloor = 0.18;
+  const gainFloor = 0.16;
 
   for (let f = 0; f < numFrames; f++) {
     const re = frameRe[f];
@@ -249,7 +381,6 @@ export function removeAmbientNoise(samples: Float32Array, sampleRate: number): F
       const m2 = mag[b] * mag[b];
       const n2 = noiseProfile[b] * noiseProfile[b];
       const rawGain = m2 > 1e-12 ? Math.max(gainFloor, (m2 - n2) / m2) : gainFloor;
-      // Temporal smoothing eliminates "bubbly" artifacts
       const smoothGain = prevGain[b] * 0.35 + rawGain * 0.65;
       prevGain[b] = smoothGain;
 
@@ -278,8 +409,7 @@ export function removeAmbientNoise(samples: Float32Array, sampleRate: number): F
 }
 
 /**
- * Gentle broadcast de-esser that smoothly tames harsh "S" / "Sch" sibilance (5.5–8.5 kHz)
- * without dulling natural voice clarity.
+ * Gentle broadcast de-esser that smoothly tames harsh "S" / "Sch" sibilance (5.5–8.5 kHz).
  */
 function applyDeEsser(
   samples: Float32Array,
@@ -293,7 +423,7 @@ function applyDeEsser(
   let env = 0;
   const attack = Math.exp(-1 / (sampleRate * 0.003));
   const release = Math.exp(-1 / (sampleRate * 0.035));
-  const threshold = 0.045;
+  const threshold = 0.04;
 
   for (let i = 0; i < samples.length; i++) {
     const absSib = Math.abs(sibilance[i]);
@@ -301,17 +431,16 @@ function applyDeEsser(
 
     let reduction = 0;
     if (env > threshold) {
-      const over = Math.min(1, (env - threshold) / (threshold * 3));
+      const over = Math.min(1, (env - threshold) / (threshold * 2.5));
       reduction = over * strength;
     }
-    // Subtract only a controlled portion of the harsh sibilant band
     out[i] = samples[i] - sibilance[i] * reduction;
   }
   return out;
 }
 
 /**
- * Smooth studio voice compressor with soft-knee limiting for consistent, polished vocal levels.
+ * Smooth studio voice compressor with warm analog polish and brickwall safety ceiling.
  */
 function applyStudioCompressor(
   samples: Float32Array,
@@ -320,8 +449,8 @@ function applyStudioCompressor(
 ): Float32Array {
   if (samples.length === 0) return samples;
   const out = new Float32Array(samples.length);
-  const attackCoeff = Math.exp(-1 / (sampleRate * 0.01));
-  const releaseCoeff = Math.exp(-1 / (sampleRate * 0.12));
+  const attackCoeff = Math.exp(-1 / (sampleRate * 0.008));
+  const releaseCoeff = Math.exp(-1 / (sampleRate * 0.11));
   const makeup = Math.pow(10, options.makeupGainDb / 20);
   const drive = options.warmDrive ?? 0;
 
@@ -339,12 +468,11 @@ function applyStudioCompressor(
 
     let y = x * Math.pow(10, gainDb / 20) * makeup;
 
-    // Subtle analog-style warmth (even harmonic polish, never harsh distortion)
     if (drive > 0) {
       y = Math.tanh(y * (1 + drive)) / Math.tanh(1 + drive);
     }
 
-    // Soft brickwall ceiling at -0.8 dBFS (0.91)
+    // Soft ceiling at -0.8 dBFS (0.91)
     const absY = Math.abs(y);
     if (absY > 0.85) {
       const sign = y >= 0 ? 1 : -1;
@@ -356,7 +484,8 @@ function applyStudioCompressor(
 }
 
 /**
- * Applies a natural, non-robotic Studio Voice Preset to mono PCM audio.
+ * Applies rich, clearly audible Studio Voice Presets (tuned so they sound unmistakably great
+ * even on iPhone speakers, without robotic/metallic artifacts).
  */
 export function applyVoicePreset(
   samples: Float32Array,
@@ -366,50 +495,86 @@ export function applyVoicePreset(
   if (samples.length === 0 || preset === 'original') return samples;
 
   if (preset === 'studio') {
-    // Crisp, warm broadcast/podcast tone (TikTok & Reels voiceover standard)
+    // Punchy, crystal-clear Shure-style podcast/TikTok voiceover sound
     let x = applyBiquad(samples, makeHighPass(85, 0.707, sampleRate));
-    x = applyBiquad(x, makeLowShelf(140, 2.5, sampleRate));
-    x = applyBiquad(x, makePeaking(320, 1.2, -2.5, sampleRate));
-    x = applyBiquad(x, makePeaking(3000, 1.0, 2.6, sampleRate));
-    x = applyBiquad(x, makeHighShelf(9500, 1.5, sampleRate));
-    x = applyDeEsser(x, sampleRate, 0.4);
+    x = applyBiquad(x, makeLowShelf(175, 4.2, sampleRate));
+    x = applyBiquad(x, makePeaking(350, 1.3, -3.5, sampleRate));
+    x = applyBiquad(x, makePeaking(3200, 1.0, 3.8, sampleRate));
+    x = applyBiquad(x, makeHighShelf(9000, 2.5, sampleRate));
+    x = applyDeEsser(x, sampleRate, 0.5);
     x = applyStudioCompressor(x, sampleRate, {
-      thresholdDb: -18,
-      ratio: 3.0,
-      makeupGainDb: 2.5,
-      warmDrive: 0.12,
+      thresholdDb: -16,
+      ratio: 3.5,
+      makeupGainDb: 3.8,
+      warmDrive: 0.18,
     });
     return x;
   }
 
   if (preset === 'deep') {
-    // Deeper, resonant chest warmth & cinematic radio character (zero robotic pitch artifacts)
-    let x = applyBiquad(samples, makeHighPass(70, 0.707, sampleRate));
-    x = applyBiquad(x, makeLowShelf(125, 5.2, sampleRate));
-    x = applyBiquad(x, makePeaking(230, 1.0, 2.2, sampleRate));
-    x = applyBiquad(x, makePeaking(2200, 1.1, -2.0, sampleRate));
-    x = applyBiquad(x, makeHighShelf(6000, -2.8, sampleRate));
-    x = applyDeEsser(x, sampleRate, 0.45);
+    // Clearly deeper (-1.6 semitones WSOLA) + lush warm chest resonance audible on phone speakers
+    let x = pitchShiftWSOLA(samples, sampleRate, -1.6);
+    x = applyBiquad(x, makeHighPass(68, 0.707, sampleRate));
+    x = applyBiquad(x, makeLowShelf(185, 6.2, sampleRate));
+    x = applyBiquad(x, makePeaking(260, 1.0, 2.8, sampleRate));
+    x = applyBiquad(x, makePeaking(2400, 1.1, -2.5, sampleRate));
+    x = applyBiquad(x, makeHighShelf(5500, -4.0, sampleRate));
+    x = applyDeEsser(x, sampleRate, 0.55);
     x = applyStudioCompressor(x, sampleRate, {
-      thresholdDb: -17,
-      ratio: 2.8,
-      makeupGainDb: 2.0,
-      warmDrive: 0.25,
+      thresholdDb: -16,
+      ratio: 3.2,
+      makeupGainDb: 3.2,
+      warmDrive: 0.35,
     });
     return x;
   }
 
   if (preset === 'soft') {
-    // Velvety, calm, smooth tone (ideal for relaxed storytelling, wellness & soft narration)
-    let x = applyBiquad(samples, makeHighPass(90, 0.707, sampleRate));
-    x = applyBiquad(x, makeLowShelf(170, 2.6, sampleRate));
-    x = applyBiquad(x, makePeaking(1900, 1.0, -1.8, sampleRate));
-    x = applyBiquad(x, makeHighShelf(5200, -3.5, sampleRate));
-    x = applyDeEsser(x, sampleRate, 0.65);
+    // Ultra-velvety, cozy, soothing intimate tone (silky high roll-off + warm body + heavy de-ess)
+    let x = applyBiquad(samples, makeHighPass(85, 0.707, sampleRate));
+    x = applyBiquad(x, makeLowShelf(200, 4.8, sampleRate));
+    x = applyBiquad(x, makePeaking(1700, 0.9, -3.0, sampleRate));
+    x = applyBiquad(x, makeHighShelf(4200, -6.2, sampleRate));
+    x = applyDeEsser(x, sampleRate, 0.8);
     x = applyStudioCompressor(x, sampleRate, {
       thresholdDb: -20,
-      ratio: 2.2,
-      makeupGainDb: 2.0,
+      ratio: 2.5,
+      makeupGainDb: 3.0,
+      warmDrive: 0.2,
+    });
+    return x;
+  }
+
+  if (preset === 'male') {
+    // Strong baritone narrator voice (-3.2 semitones WSOLA + rich chest warmth & crisp articulation)
+    let x = pitchShiftWSOLA(samples, sampleRate, -3.2);
+    x = applyBiquad(x, makeHighPass(65, 0.707, sampleRate));
+    x = applyBiquad(x, makeLowShelf(165, 6.8, sampleRate));
+    x = applyBiquad(x, makePeaking(380, 1.3, -2.5, sampleRate));
+    x = applyBiquad(x, makePeaking(2700, 1.1, 2.0, sampleRate));
+    x = applyBiquad(x, makeHighShelf(6500, -2.5, sampleRate));
+    x = applyDeEsser(x, sampleRate, 0.5);
+    x = applyStudioCompressor(x, sampleRate, {
+      thresholdDb: -16,
+      ratio: 3.4,
+      makeupGainDb: 3.5,
+      warmDrive: 0.32,
+    });
+    return x;
+  }
+
+  if (preset === 'female') {
+    // Brighter, lighter feminine-leaning voice (+3.8 semitones WSOLA + lighter low-end + airy clarity)
+    let x = pitchShiftWSOLA(samples, sampleRate, 3.8);
+    x = applyBiquad(x, makeHighPass(145, 0.707, sampleRate));
+    x = applyBiquad(x, makePeaking(210, 1.0, -3.5, sampleRate));
+    x = applyBiquad(x, makePeaking(2900, 1.1, 3.2, sampleRate));
+    x = applyBiquad(x, makeHighShelf(7500, 3.2, sampleRate));
+    x = applyDeEsser(x, sampleRate, 0.65);
+    x = applyStudioCompressor(x, sampleRate, {
+      thresholdDb: -18,
+      ratio: 2.8,
+      makeupGainDb: 3.2,
       warmDrive: 0.1,
     });
     return x;

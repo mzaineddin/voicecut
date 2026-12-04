@@ -19,6 +19,7 @@ import {
   type BrowserCapabilities,
   type Project,
   type ThemeMode,
+  type VoicePreset,
 } from './types';
 import {
   createDefaultProject,
@@ -50,6 +51,7 @@ import { createId, formatTimeCentis, formatTimeShort } from './utils/format';
 import { ScreenWakeLock, triggerHaptic } from './utils/device';
 import { TeleprompterCard } from './components/TeleprompterCard';
 import { AudioTimeline } from './components/AudioTimeline';
+import { QuickSoundBar } from './components/QuickSoundBar';
 import { ClipActionBar } from './components/ClipActionBar';
 import { ExportSheet } from './components/ExportSheet';
 import { SettingsSheet } from './components/SettingsSheet';
@@ -323,10 +325,17 @@ export default function App() {
     [clips],
   );
 
+  const isScrubbedMidTimeline =
+    !isRecording &&
+    !isPlaying &&
+    clips.length > 0 &&
+    savedTotalDuration > 0.25 &&
+    playheadTime < savedTotalDuration - 0.12;
+
   const displayedTotalDuration =
     isRecording && !replacingClipId
       ? savedTotalDuration + liveElapsed
-      : isPlaying
+      : isPlaying || isScrubbedMidTimeline
         ? playheadTime
         : savedTotalDuration;
 
@@ -490,7 +499,45 @@ export default function App() {
     showToast,
   ]);
 
-  // Play / Stop entire timeline gaplessly
+  // Quick-Sound-Bar handlers directly on the main screen
+  const handleSelectQuickPreset = useCallback(
+    (preset: VoicePreset) => {
+      if (!project) return;
+      const nextSettings = { ...project.audioSettings, voicePreset: preset };
+      handleUpdateProject({ audioSettings: nextSettings });
+      if (isPlaying && clips.length > 0) {
+        const startAt = playheadTime >= savedTotalDuration - 0.12 ? 0 : playheadTime;
+        void playerRef.current?.playTimeline(clips, startAt, nextSettings);
+      } else if (clips.length > 0) {
+        showToast(`Klang: ${VOICE_PRESET_INFO[preset].label}`, 1600);
+      }
+    },
+    [project, handleUpdateProject, isPlaying, clips, playheadTime, savedTotalDuration, showToast],
+  );
+
+  const handleToggleQuickAudio = useCallback(
+    (key: 'noiseReduction' | 'normalizeLoudness' | 'trimSilence') => {
+      if (!project) return;
+      const nextVal = !project.audioSettings[key];
+      const nextSettings = { ...project.audioSettings, [key]: nextVal };
+      handleUpdateProject({ audioSettings: nextSettings });
+      if (isPlaying && clips.length > 0 && key === 'noiseReduction') {
+        const startAt = playheadTime >= savedTotalDuration - 0.12 ? 0 : playheadTime;
+        void playerRef.current?.playTimeline(clips, startAt, nextSettings);
+      } else {
+        const label =
+          key === 'noiseReduction'
+            ? 'Rauschfilter'
+            : key === 'normalizeLoudness'
+              ? 'Normalisierung'
+              : 'Stille entfernen';
+        showToast(`${label}: ${nextVal ? 'An' : 'Aus'}`, 1600);
+      }
+    },
+    [project, handleUpdateProject, isPlaying, clips, playheadTime, savedTotalDuration, showToast],
+  );
+
+  // Play / Stop entire timeline gaplessly starting from the centered white playhead line!
   const handleTogglePlayAll = useCallback(async () => {
     if (isRecording || clips.length === 0) return;
     setErrorBanner(null);
@@ -504,8 +551,8 @@ export default function App() {
     }
 
     try {
-      // If playhead is near the end, restart seamlessly from 0
-      const startAt = playheadTime >= savedTotalDuration - 0.08 ? 0 : playheadTime;
+      // Starts right at the white playhead line (wraps to 0 only when already at the very end)
+      const startAt = playheadTime >= savedTotalDuration - 0.12 ? 0 : Math.max(0, playheadTime);
       await player.playTimeline(clips, startAt, project?.audioSettings);
     } catch (err) {
       setErrorBanner(
@@ -841,9 +888,17 @@ export default function App() {
 
           <div
             data-testid="clip-count-summary"
-            className="mt-1 flex items-center gap-1.5 text-xs font-medium tabular-nums"
+            className="mt-1 flex flex-wrap items-center justify-center gap-1.5 text-xs font-medium tabular-nums"
             style={{ color: 'var(--text-secondary)' }}
           >
+            {isScrubbedMidTimeline && (
+              <>
+                <span style={{ color: 'var(--clip-teal-border)' }}>
+                  Gesamt {formatTimeCentis(savedTotalDuration)}
+                </span>
+                <span>·</span>
+              </>
+            )}
             <span>
               {clips.length} {clips.length === 1 ? 'Audioabschnitt' : 'Audioabschnitte'}
             </span>
@@ -929,8 +984,21 @@ export default function App() {
                 void playerRef.current?.playTimeline(clips, sec, project.audioSettings);
               }
             }}
+            onUserScrubStart={() => {
+              playerRef.current?.stop();
+            }}
           />
         </section>
+
+        {/* Direct Main-Screen Quick-Sound & Filter Bar (hidden only while editing a selected clip) */}
+        {!selectedClip && (
+          <QuickSoundBar
+            settings={project.audioSettings}
+            disabled={isRecording}
+            onSelectPreset={handleSelectQuickPreset}
+            onToggleSetting={handleToggleQuickAudio}
+          />
+        )}
 
         {/* Contextual Clip Editor (only visible when a clip is selected) */}
         {selectedClip && !isRecording && (

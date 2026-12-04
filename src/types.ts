@@ -1,6 +1,6 @@
 export type ThemeMode = 'dark' | 'light';
 
-export type VoicePreset = 'original' | 'studio' | 'deep' | 'soft';
+export type VoicePreset = 'original' | 'studio' | 'deep' | 'soft' | 'male' | 'female';
 
 export const VOICE_PRESET_INFO: Record<
   VoicePreset,
@@ -14,17 +14,27 @@ export const VOICE_PRESET_INFO: Record<
   studio: {
     label: 'Studio / Podcast',
     shortLabel: 'Studio',
-    description: 'Satt, klar und präsent – wie ein Profi-Mikrofon für TikTok & Reels.',
+    description: 'Satt, druckvoll & glasklar – wie ein Profi-Podcast-Mikrofon.',
   },
   deep: {
     label: 'Tiefer & Warm',
     shortLabel: 'Tiefer & Warm',
-    description: 'Mehr natürliche Brusttiefe und Wärme, weniger schrille Höhen – kein Roboter-Effekt.',
+    description: 'Spürbar tiefere, volle Brustwärme – perfekt für Storytelling.',
   },
   soft: {
     label: 'Weich & Sanft',
     shortLabel: 'Weich & Sanft',
-    description: 'Samtweiche Höhen, sanfte S-Laute – ruhig und angenehm wie Entspannungs-Audio.',
+    description: 'Samtweiche Höhen, sanfte S-Laute – ruhig & entspannend.',
+  },
+  male: {
+    label: 'Herrenstimme',
+    shortLabel: 'Herren',
+    description: 'Kräftige, tiefe Bariton-Stimme mit warmem Bass-Fundament.',
+  },
+  female: {
+    label: 'Frauenstimme',
+    shortLabel: 'Frauen',
+    description: 'Hellere, leichtere und weichere Stimmfarbe (lokal berechnet).',
   },
 };
 

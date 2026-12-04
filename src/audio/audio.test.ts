@@ -8,7 +8,7 @@ import {
   stitchSegmentsGapless,
   trimSilenceFromSamples,
 } from './processor';
-import { applyVoicePreset } from './voiceStudio';
+import { applyVoicePreset, pitchShiftWSOLA } from './voiceStudio';
 import { encodeMp3Blob, encodeWavBlob } from './exporter';
 import {
   estimateSpeakingDuration,
@@ -146,11 +146,14 @@ describe('VoiceCut Audio Processor & Exporter', () => {
     expect(speechAfter).toBeGreaterThan(0.15);
   });
 
-  it('applies natural voice presets (studio, deep, soft) without clipping or NaN values', () => {
+  it('applies natural voice presets (studio, deep, soft, male, female) without clipping or NaN values', () => {
     const sr = 44100;
-    const voice = makeSine(180, 0.3, sr, 0.35);
+    const voice = makeSine(180, 0.35, sr, 0.35);
 
-    for (const preset of ['studio', 'deep', 'soft'] as const) {
+    const shifted = pitchShiftWSOLA(voice, sr, -3.0);
+    expect(shifted.length).toBe(voice.length);
+
+    for (const preset of ['studio', 'deep', 'soft', 'male', 'female'] as const) {
       const out = applyVoicePreset(voice, sr, preset);
       expect(out.length).toBe(voice.length);
       let maxAbs = 0;

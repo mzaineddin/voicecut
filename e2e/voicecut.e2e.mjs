@@ -178,6 +178,40 @@ async function main() {
     );
     console.log(`  ✓ Gesamte Aufnahme ohne Fehler abgespielt`);
 
+    // Step 6b: Test CapCut-style horizontal scroll scrubbing -> play from middle (NOT from 0.00!)
+    await page.evaluate(() => {
+      const scroller = document.querySelector('[data-testid="timeline-scroll-container"]');
+      if (scroller) {
+        scroller.scrollLeft = 72; // ~1.5s into the recording
+        scroller.dispatchEvent(new Event('scroll'));
+      }
+    });
+    await page.waitForTimeout(150);
+    const scrubbedTime = parseDisplayDuration(await page.getByTestId('duration-display').innerText());
+    assert(
+      scrubbedTime > 0.8 && scrubbedTime < durAfter3Good - 0.5,
+      `Expected scrubbed mid-timeline time between 0.8s and ${(durAfter3Good - 0.5).toFixed(2)}s, got ${scrubbedTime}s`,
+    );
+    await page.getByTestId('play-btn').click();
+    await page.waitForTimeout(250);
+    const playingFromMid = parseDisplayDuration(await page.getByTestId('duration-display').innerText());
+    assert(
+      playingFromMid >= scrubbedTime - 0.1,
+      `Expected playback to start from scrubbed position (${scrubbedTime}s), not 0s (got ${playingFromMid}s)`,
+    );
+    await page.getByTestId('play-btn').click(); // stop mid-play
+    console.log(`  ✓ Timeline-Scrubbing & Abspielen ab der Mitte (${scrubbedTime.toFixed(2)}s) geprüft`);
+
+    // Step 6c: Test Direct Main-Screen Quick-Sound Bar (Herren, Frauen, Tiefer & Warm, Rauschfilter)
+    await page.getByTestId('quick-preset-male').click();
+    await page.getByTestId('quick-preset-female').click();
+    await page.getByTestId('quick-preset-deep').click();
+    await page.getByTestId('quick-toggle-noise').click();
+    // Reset back to original before export benchmark so export speed check stays clean
+    await page.getByTestId('quick-preset-original').click();
+    await page.getByTestId('quick-toggle-noise').click();
+    console.log('  ✓ Startseiten-Klang-Leiste (Herren, Frauen, Tiefer & Warm, Rauschfilter) geprüft');
+
     // Step 7: Export entire recording as WAV and MP3 (+ test Final Mix Preview via Web Audio)
     console.log('Step 7: Gesamte Aufnahme als eine Audiodatei exportieren (WAV & MP3)...');
     await page.getByTestId('export-btn').click();
