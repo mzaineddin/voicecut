@@ -97,15 +97,23 @@ export class VoiceRecorder {
     try {
       this.stream = await navigator.mediaDevices.getUserMedia({
         audio: {
+          sampleRate: { ideal: 48000 },
+          channelCount: { ideal: 1 },
           echoCancellation: true,
           noiseSuppression,
           autoGainControl: true,
         },
       });
     } catch (err) {
-      // Fallback to basic audio: true if constraints fail on older iOS devices
+      // Fallback to simpler constraints if sampleRate/channelCount fail on older iOS devices
       if (err instanceof DOMException && err.name === 'OverconstrainedError') {
-        this.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        this.stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression,
+            autoGainControl: true,
+          },
+        });
       } else {
         throw err;
       }
@@ -175,10 +183,14 @@ export class VoiceRecorder {
     let recorder: MediaRecorder;
     try {
       recorder = mimeType
-        ? new MediaRecorder(stream, { mimeType })
-        : new MediaRecorder(stream);
+        ? new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 192000 })
+        : new MediaRecorder(stream, { audioBitsPerSecond: 192000 });
     } catch {
-      recorder = new MediaRecorder(stream);
+      try {
+        recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      } catch {
+        recorder = new MediaRecorder(stream);
+      }
     }
 
     this.mediaRecorder = recorder;

@@ -1,10 +1,39 @@
 export type ThemeMode = 'dark' | 'light';
 
+export type VoicePreset = 'original' | 'studio' | 'deep' | 'soft';
+
+export const VOICE_PRESET_INFO: Record<
+  VoicePreset,
+  { label: string; shortLabel: string; description: string }
+> = {
+  original: {
+    label: 'Original',
+    shortLabel: 'Original',
+    description: 'Unveränderte Naturstimme direkt vom Mikrofon.',
+  },
+  studio: {
+    label: 'Studio / Podcast',
+    shortLabel: 'Studio',
+    description: 'Satt, klar und präsent – wie ein Profi-Mikrofon für TikTok & Reels.',
+  },
+  deep: {
+    label: 'Tiefer & Warm',
+    shortLabel: 'Tiefer & Warm',
+    description: 'Mehr natürliche Brusttiefe und Wärme, weniger schrille Höhen – kein Roboter-Effekt.',
+  },
+  soft: {
+    label: 'Weich & Sanft',
+    shortLabel: 'Weich & Sanft',
+    description: 'Samtweiche Höhen, sanfte S-Laute – ruhig und angenehm wie Entspannungs-Audio.',
+  },
+};
+
 export interface AudioEnhancementSettings {
   noiseReduction: boolean;
   normalizeLoudness: boolean;
   trimSilence: boolean;
   showMicLevel: boolean;
+  voicePreset: VoicePreset;
 }
 
 export const DEFAULT_AUDIO_SETTINGS: AudioEnhancementSettings = {
@@ -12,6 +41,7 @@ export const DEFAULT_AUDIO_SETTINGS: AudioEnhancementSettings = {
   normalizeLoudness: false,
   trimSilence: false,
   showMicLevel: false,
+  voicePreset: 'original',
 };
 
 export interface AudioClip {

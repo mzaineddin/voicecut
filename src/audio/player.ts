@@ -1,6 +1,11 @@
-import { getClipEffectiveDuration, type AudioClip } from '../types';
+import {
+  getClipEffectiveDuration,
+  type AudioClip,
+  type AudioEnhancementSettings,
+} from '../types';
 import { getAudioContextConstructor } from './capabilities';
-import { decodeBlobToAudioBuffer } from './processor';
+import { applyNoiseReduction, decodeBlobToAudioBuffer, extractTrimmedMono } from './processor';
+import { applyVoicePreset } from './voiceStudio';
 
 export interface PlayerCallbacks {
   onTimeUpdate?: (timeSeconds: number) => void;
@@ -16,6 +21,7 @@ export interface PlayerCallbacks {
 export class TimelinePlayer {
   private audioContext: AudioContext | null = null;
   private bufferCache = new Map<string, AudioBuffer>();
+  private processedCache = new Map<string, AudioBuffer>();
   private activeSources: AudioBufferSourceNode[] = [];
   private isPlayingFlag = false;
   private startCtxTime = 0;
@@ -46,10 +52,16 @@ export class TimelinePlayer {
 
   public evictBuffer(clipId: string): void {
     this.bufferCache.delete(clipId);
+    for (const key of Array.from(this.processedCache.keys())) {
+      if (key.startsWith(`${clipId}::`)) {
+        this.processedCache.delete(key);
+      }
+    }
   }
 
   public clearCache(): void {
     this.bufferCache.clear();
+    this.processedCache.clear();
   }
 
   public async ensureContext(): Promise<AudioContext> {
@@ -75,10 +87,46 @@ export class TimelinePlayer {
     return decoded;
   }
 
+  private async getPlaybackBuffer(
+    clip: AudioClip,
+    ctx: AudioContext,
+    settings?: Partial<AudioEnhancementSettings>,
+  ): Promise<AudioBuffer> {
+    const raw = await this.decodeAndCache(clip);
+    const preset = settings?.voicePreset ?? 'original';
+    const nr = Boolean(settings?.noiseReduction);
+    if (!nr && preset === 'original') {
+      return raw;
+    }
+
+    const cacheKey = `${clip.id}::${preset}::${nr ? 'nr1' : 'nr0'}`;
+    const cached = this.processedCache.get(cacheKey);
+    if (cached) return cached;
+
+    const { samples, sampleRate } = extractTrimmedMono(raw, 0, raw.duration);
+    let processed = samples;
+    if (nr) {
+      processed = applyNoiseReduction(processed, sampleRate);
+    }
+    if (preset !== 'original') {
+      processed = applyVoicePreset(processed, sampleRate, preset);
+    }
+
+    const outBuf = ctx.createBuffer(1, processed.length, sampleRate);
+    outBuf.getChannelData(0).set(processed);
+    this.processedCache.set(cacheKey, outBuf);
+    return outBuf;
+  }
+
   /**
    * Plays all clips gaplessly starting at `fromSeconds` in timeline coordinates.
+   * Non-destructively applies active Voice Preset & Ambient Noise Reduction when enabled.
    */
-  public async playTimeline(clips: AudioClip[], fromSeconds = 0): Promise<void> {
+  public async playTimeline(
+    clips: AudioClip[],
+    fromSeconds = 0,
+    settings?: Partial<AudioEnhancementSettings>,
+  ): Promise<void> {
     this.stop();
     if (clips.length === 0) return;
 
@@ -88,8 +136,10 @@ export class TimelinePlayer {
 
     const clampedStart = fromSeconds >= totalDuration - 0.03 ? 0 : Math.max(0, fromSeconds);
 
-    // Pre-decode all clips to schedule seamlessly
-    const decodedList = await Promise.all(clips.map((c) => this.decodeAndCache(c)));
+    // Pre-decode (and optionally studio-enhance) all clips to schedule seamlessly
+    const decodedList = await Promise.all(
+      clips.map((c) => this.getPlaybackBuffer(c, ctx, settings)),
+    );
 
     const now = ctx.currentTime + 0.015; // tiny 15ms scheduling lookahead for sample-exact start
     let timelineCursor = 0;
@@ -159,10 +209,11 @@ export class TimelinePlayer {
   public async playSingleClip(
     clip: AudioClip,
     clipTimelineStart = 0,
+    settings?: Partial<AudioEnhancementSettings>,
   ): Promise<void> {
     this.stop();
     const ctx = await this.ensureContext();
-    const buffer = await this.decodeAndCache(clip);
+    const buffer = await this.getPlaybackBuffer(clip, ctx, settings);
 
     const clipTrimStart = Math.max(0, Math.min(clip.trimStart, buffer.duration));
     const clipTrimEnd = Math.max(clipTrimStart, Math.min(clip.trimEnd, buffer.duration));

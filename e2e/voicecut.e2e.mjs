@@ -257,14 +257,16 @@ async function main() {
     );
     console.log('  ✓ Projektverwaltung (Übersicht & Neues Projekt) geprüft');
 
-    // Verify Settings & Light/Dark mode switch
+    // Verify Settings, Klang-Studio presets & Light/Dark mode switch
     await page.getByTestId('open-settings-btn').click();
+    await page.getByTestId('voice-preset-deep').click();
+    await page.getByRole('switch', { name: /Umgebungsgeräusche filtern/ }).click();
     await page.getByRole('button', { name: /Light Mode/ }).click();
     const isLight = await page.evaluate(() => document.documentElement.classList.contains('light'));
     assert(isLight, 'Expected html element to have .light class after switching to Light Mode');
     await page.getByRole('button', { name: /Dark Mode/ }).click();
     await page.getByRole('button', { name: 'Einstellungen schließen' }).click();
-    console.log('  ✓ Einstellungen & Dark/Light Mode geprüft');
+    console.log('  ✓ Einstellungen, Klang-Studio (Tiefer & Warm + Umgebungsfilter) & Dark/Light Mode geprüft');
 
     // Capture a screenshot of the restored 3-clip project for visual verification!
     await page.getByTestId('open-projects-btn').click();

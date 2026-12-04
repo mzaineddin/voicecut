@@ -87,15 +87,23 @@ export function setLastProjectId(projectId: string | null): void {
   }
 }
 
+function hydrateProject(p: Project): Project {
+  return {
+    ...p,
+    audioSettings: { ...DEFAULT_AUDIO_SETTINGS, ...p.audioSettings },
+  };
+}
+
 export async function listProjects(): Promise<Project[]> {
   const db = await getDB();
   const all = await db.getAll('projects');
-  return all.sort((a, b) => b.updatedAt - a.updatedAt);
+  return all.map(hydrateProject).sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
 export async function getProject(projectId: string): Promise<Project | undefined> {
   const db = await getDB();
-  return db.get('projects', projectId);
+  const p = await db.get('projects', projectId);
+  return p ? hydrateProject(p) : undefined;
 }
 
 export async function saveProject(project: Project): Promise<Project> {

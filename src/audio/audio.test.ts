@@ -8,6 +8,7 @@ import {
   stitchSegmentsGapless,
   trimSilenceFromSamples,
 } from './processor';
+import { applyVoicePreset } from './voiceStudio';
 import { encodeMp3Blob, encodeWavBlob } from './exporter';
 import {
   estimateSpeakingDuration,
@@ -114,15 +115,52 @@ describe('VoiceCut Audio Processor & Exporter', () => {
     expect(maxAfter).toBeLessThanOrEqual(0.9);
   });
 
-  it('applies noise reduction high-pass filter to attenuate low rumble', () => {
+  it('applies spectral ambient noise reduction to attenuate steady background noise and rumble', () => {
     const sr = 44100;
-    const rumble = makeSine(20, 0.2, sr, 0.5); // 20 Hz sub-rumble
-    const filtered = applyNoiseReduction(rumble, sr);
+    // Create 0.4s of steady low-level broadband room noise + 0.4s speech tone on top of noise
+    const totalLen = Math.round(sr * 0.8);
+    const signal = new Float32Array(totalLen);
+    let seed = 12345;
+    for (let i = 0; i < totalLen; i++) {
+      // Deterministic pseudo-random ambient hiss + 30Hz hum
+      seed = (seed * 16807) % 2147483647;
+      const white = (seed / 2147483647) * 2 - 1;
+      const noise = white * 0.03 + 0.04 * Math.sin((2 * Math.PI * 30 * i) / sr);
+      const speech = i >= totalLen / 2 ? 0.35 * Math.sin((2 * Math.PI * 320 * i) / sr) : 0;
+      signal[i] = noise + speech;
+    }
 
-    const rms = (arr: Float32Array) =>
-      Math.sqrt(arr.reduce((sum, v) => sum + v * v, 0) / arr.length);
+    const filtered = applyNoiseReduction(signal, sr);
+    const rmsSlice = (arr: Float32Array, start: number, end: number) => {
+      let sum = 0;
+      for (let i = start; i < end; i++) sum += arr[i] * arr[i];
+      return Math.sqrt(sum / (end - start));
+    };
 
-    expect(rms(filtered)).toBeLessThan(rms(rumble) * 0.45);
+    const noiseBefore = rmsSlice(signal, 1024, totalLen / 2 - 1024);
+    const noiseAfter = rmsSlice(filtered, 1024, totalLen / 2 - 1024);
+    const speechAfter = rmsSlice(filtered, totalLen / 2 + 1024, totalLen - 1024);
+
+    // Ambient noise floor drops substantially while speech stays clear
+    expect(noiseAfter).toBeLessThan(noiseBefore * 0.55);
+    expect(speechAfter).toBeGreaterThan(0.15);
+  });
+
+  it('applies natural voice presets (studio, deep, soft) without clipping or NaN values', () => {
+    const sr = 44100;
+    const voice = makeSine(180, 0.3, sr, 0.35);
+
+    for (const preset of ['studio', 'deep', 'soft'] as const) {
+      const out = applyVoicePreset(voice, sr, preset);
+      expect(out.length).toBe(voice.length);
+      let maxAbs = 0;
+      for (let i = 0; i < out.length; i++) {
+        expect(Number.isFinite(out[i])).toBe(true);
+        maxAbs = Math.max(maxAbs, Math.abs(out[i]));
+      }
+      expect(maxAbs).toBeGreaterThan(0.1);
+      expect(maxAbs).toBeLessThanOrEqual(0.95);
+    }
   });
 
   it('extracts normalized waveform peaks and resamples cleanly', () => {

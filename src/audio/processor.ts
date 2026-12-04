@@ -1,5 +1,6 @@
 import type { AudioClip, AudioEnhancementSettings } from '../types';
 import { getAudioContextConstructor } from './capabilities';
+import { applyVoicePreset, removeAmbientNoise } from './voiceStudio';
 
 export interface PCMData {
   sampleRate: number;
@@ -156,50 +157,12 @@ export function resampleLinear(
 }
 
 /**
- * First-order high-pass filter (~85 Hz) + gentle noise gate to reduce low-end rumble
- * and room hiss when "Rauschunterdrückung" is enabled.
+ * Adaptive spectral ambient noise reduction + 85 Hz rumble filter
+ * when "Umgebungsgeräusche filtern" is enabled.
  */
 export function applyNoiseReduction(samples: Float32Array, sampleRate: number): Float32Array {
   if (samples.length === 0) return samples;
-  const out = new Float32Array(samples.length);
-
-  // 1. High-pass filter at 85 Hz (removes breath rumble, mic handling noise)
-  const rc = 1 / (2 * Math.PI * 85);
-  const dt = 1 / sampleRate;
-  const alpha = rc / (rc + dt);
-  let prevIn = 0;
-  let prevOut = 0;
-  for (let i = 0; i < samples.length; i++) {
-    const y = alpha * (prevOut + samples[i] - prevIn);
-    prevIn = samples[i];
-    prevOut = y;
-    out[i] = y;
-  }
-
-  // 2. Soft downward expander / noise gate on quiet frames (-42 dB threshold)
-  const frameSize = Math.max(64, Math.floor(sampleRate * 0.015)); // 15ms frames
-  const threshold = 0.008; // ~ -42 dBFS
-  let gain = 1;
-  const attack = 0.35;
-  const release = 0.08;
-
-  for (let start = 0; start < out.length; start += frameSize) {
-    const end = Math.min(out.length, start + frameSize);
-    let sumSq = 0;
-    for (let i = start; i < end; i++) {
-      sumSq += out[i] * out[i];
-    }
-    const rms = Math.sqrt(sumSq / (end - start));
-    const targetGain = rms < threshold ? Math.max(0.15, (rms / threshold) * 0.85) : 1.0;
-
-    for (let i = start; i < end; i++) {
-      const coeff = targetGain > gain ? attack : release;
-      gain += (targetGain - gain) * coeff;
-      out[i] *= gain;
-    }
-  }
-
-  return out;
+  return removeAmbientNoise(samples, sampleRate);
 }
 
 /**
@@ -389,6 +352,10 @@ export function stitchSegmentsGapless(
       }
     }
     offset += seg.length;
+  }
+
+  if (settings?.voicePreset && settings.voicePreset !== 'original' && merged.length > 0) {
+    merged = applyVoicePreset(merged, sampleRate, settings.voicePreset);
   }
 
   if (settings?.normalizeLoudness && merged.length > 0) {

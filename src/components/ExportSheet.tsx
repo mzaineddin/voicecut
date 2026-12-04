@@ -10,7 +10,13 @@ import {
   Play,
   Square,
 } from 'lucide-react';
-import type { AudioClip, BrowserCapabilities, ExportFormat, Project } from '../types';
+import {
+  VOICE_PRESET_INFO,
+  type AudioClip,
+  type BrowserCapabilities,
+  type ExportFormat,
+  type Project,
+} from '../types';
 import { getAudioContextConstructor } from '../audio/capabilities';
 import { mergeClipsToPCM, type PCMData } from '../audio/processor';
 import {
@@ -84,7 +90,10 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
   }, []);
 
   const activeEnhancements: string[] = [];
-  if (project.audioSettings.noiseReduction) activeEnhancements.push('Rauschunterdrückung');
+  if (project.audioSettings.voicePreset && project.audioSettings.voicePreset !== 'original') {
+    activeEnhancements.push(VOICE_PRESET_INFO[project.audioSettings.voicePreset].shortLabel);
+  }
+  if (project.audioSettings.noiseReduction) activeEnhancements.push('Geräuschfilter');
   if (project.audioSettings.normalizeLoudness) activeEnhancements.push('Normalisierung');
   if (project.audioSettings.trimSilence) activeEnhancements.push('Stille entfernen');
 

@@ -1,23 +1,49 @@
 import React from 'react';
-import { X, Moon, Sun, ShieldCheck, Sliders, FileText } from 'lucide-react';
-import type { AudioEnhancementSettings, Project, ThemeMode } from '../types';
+import {
+  X,
+  Moon,
+  Sun,
+  ShieldCheck,
+  Sliders,
+  FileText,
+  Sparkles,
+  Play,
+  Square,
+} from 'lucide-react';
+import {
+  VOICE_PRESET_INFO,
+  type AudioEnhancementSettings,
+  type Project,
+  type ThemeMode,
+  type VoicePreset,
+} from '../types';
 
 interface SettingsSheetProps {
   theme: ThemeMode;
   project: Project;
+  hasClips: boolean;
+  isPlaying: boolean;
+  onToggleTestPlay: () => void;
   onChangeTheme: (theme: ThemeMode) => void;
   onUpdateProject: (patch: Partial<Project>) => void;
   onClose: () => void;
 }
 
+const PRESET_ORDER: VoicePreset[] = ['original', 'studio', 'deep', 'soft'];
+
 export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   theme,
   project,
+  hasClips,
+  isPlaying,
+  onToggleTestPlay,
   onChangeTheme,
   onUpdateProject,
   onClose,
 }) => {
-  const toggleAudioSetting = (key: keyof AudioEnhancementSettings) => {
+  const toggleAudioSetting = (
+    key: 'noiseReduction' | 'normalizeLoudness' | 'trimSilence' | 'showMicLevel',
+  ) => {
     onUpdateProject({
       audioSettings: {
         ...project.audioSettings,
@@ -26,15 +52,26 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
     });
   };
 
+  const selectVoicePreset = (preset: VoicePreset) => {
+    onUpdateProject({
+      audioSettings: {
+        ...project.audioSettings,
+        voicePreset: preset,
+      },
+    });
+  };
+
+  const activePreset = project.audioSettings.voicePreset ?? 'original';
+
   const audioOptions: Array<{
-    key: keyof AudioEnhancementSettings;
+    key: 'noiseReduction' | 'normalizeLoudness' | 'trimSilence' | 'showMicLevel';
     title: string;
     desc: string;
   }> = [
     {
       key: 'noiseReduction',
-      title: 'Rauschunterdrückung',
-      desc: 'Reduziert Hintergrundrauschen und tiefe Störgeräusche beim Aufnehmen & Export.',
+      title: 'Umgebungsgeräusche filtern',
+      desc: 'Erkennt und filtert konstante Hintergrundgeräusche (Lüfter, Raumrauschen, Straße) bei Aufnahme, Anhören & Export.',
     },
     {
       key: 'normalizeLoudness',
@@ -71,7 +108,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
         }}
       >
         <div className="mb-4 flex items-center justify-between">
-          <h2 className="m-0 text-lg font-bold">Einstellungen</h2>
+          <h2 className="m-0 text-lg font-bold">Klang & Einstellungen</h2>
           <button
             type="button"
             onClick={onClose}
@@ -83,40 +120,111 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
           </button>
         </div>
 
-        {/* Appearance */}
+        {/* Stimm-Klang (Natural Studio Presets, zero robot effects) */}
+        <div className="mb-5">
+          <div className="mb-2 flex items-center justify-between">
+            <span
+              className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider"
+              style={{ color: 'var(--text-muted)' }}
+            >
+              <Sparkles size={13} /> Stimm-Klang (natürlich)
+            </span>
+            {hasClips && (
+              <button
+                type="button"
+                data-testid="settings-test-sound-btn"
+                onClick={onToggleTestPlay}
+                className="flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold text-white transition-opacity active:scale-95"
+                style={{
+                  backgroundColor: isPlaying ? 'var(--accent-red)' : 'var(--clip-teal)',
+                }}
+              >
+                {isPlaying ? <Square size={11} fill="currentColor" /> : <Play size={11} fill="currentColor" />}
+                <span>{isPlaying ? 'Stopp' : 'Klang testen'}</span>
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            {PRESET_ORDER.map((presetId) => {
+              const info = VOICE_PRESET_INFO[presetId];
+              const selected = activePreset === presetId;
+              return (
+                <button
+                  key={presetId}
+                  type="button"
+                  data-testid={`voice-preset-${presetId}`}
+                  onClick={() => selectVoicePreset(presetId)}
+                  className="flex flex-col items-start rounded-2xl border p-3 text-left transition-all"
+                  style={{
+                    backgroundColor: selected ? 'var(--bg-elevated)' : 'transparent',
+                    borderColor: selected ? 'var(--accent-red)' : 'var(--border-subtle)',
+                  }}
+                >
+                  <span className="text-sm font-semibold">{info.label}</span>
+                  <span
+                    className="mt-1 text-[11px] leading-snug"
+                    style={{ color: 'var(--text-secondary)' }}
+                  >
+                    {info.description}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Optional Audio Enhancements */}
         <div className="mb-5">
           <div
-            className="mb-2 text-xs font-semibold uppercase tracking-wider"
+            className="mb-2 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider"
             style={{ color: 'var(--text-muted)' }}
           >
-            Darstellung
+            <Sliders size={13} /> Audioverbesserung & Geräuschfilter
           </div>
-          <div
-            className="grid grid-cols-2 gap-1.5 rounded-2xl p-1"
-            style={{ backgroundColor: 'var(--bg-elevated)' }}
-          >
-            <button
-              type="button"
-              onClick={() => onChangeTheme('dark')}
-              className="flex items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-semibold transition-all"
-              style={{
-                backgroundColor: theme === 'dark' ? 'var(--bg-card)' : 'transparent',
-                color: theme === 'dark' ? 'var(--text-primary)' : 'var(--text-secondary)',
-              }}
-            >
-              <Moon size={15} /> Dark Mode
-            </button>
-            <button
-              type="button"
-              onClick={() => onChangeTheme('light')}
-              className="flex items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-semibold transition-all"
-              style={{
-                backgroundColor: theme === 'light' ? 'var(--bg-card)' : 'transparent',
-                color: theme === 'light' ? 'var(--text-primary)' : 'var(--text-secondary)',
-              }}
-            >
-              <Sun size={15} /> Light Mode
-            </button>
+          <div className="space-y-2">
+            {audioOptions.map((item) => {
+              const enabled = Boolean(
+                project.audioSettings[item.key as keyof AudioEnhancementSettings],
+              );
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  role="switch"
+                  aria-checked={enabled}
+                  onClick={() => toggleAudioSetting(item.key)}
+                  className="flex w-full items-center justify-between gap-3 rounded-2xl border p-3.5 text-left"
+                  style={{
+                    backgroundColor: 'var(--bg-elevated)',
+                    borderColor: 'var(--border-subtle)',
+                  }}
+                >
+                  <div>
+                    <div className="text-sm font-medium">{item.title}</div>
+                    <div
+                      className="mt-0.5 text-xs leading-snug"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      {item.desc}
+                    </div>
+                  </div>
+                  <span
+                    className="relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors"
+                    style={{
+                      backgroundColor: enabled ? 'var(--accent-red)' : 'var(--bg-subtle)',
+                    }}
+                  >
+                    <span
+                      className="inline-block h-4.5 w-4.5 transform rounded-full bg-white shadow transition-transform"
+                      style={{
+                        transform: enabled ? 'translateX(22px)' : 'translateX(3px)',
+                      }}
+                    />
+                  </span>
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -165,52 +273,40 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
           </button>
         </div>
 
-        {/* Optional Audio Enhancements */}
+        {/* Appearance */}
         <div className="mb-5">
           <div
-            className="mb-2 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider"
+            className="mb-2 text-xs font-semibold uppercase tracking-wider"
             style={{ color: 'var(--text-muted)' }}
           >
-            <Sliders size={13} /> Optionale Audioverbesserung
+            Darstellung
           </div>
-          <div className="space-y-2">
-            {audioOptions.map((item) => {
-              const enabled = project.audioSettings[item.key];
-              return (
-                <button
-                  key={item.key}
-                  type="button"
-                  role="switch"
-                  aria-checked={enabled}
-                  onClick={() => toggleAudioSetting(item.key)}
-                  className="flex w-full items-center justify-between gap-3 rounded-2xl border p-3.5 text-left"
-                  style={{
-                    backgroundColor: 'var(--bg-elevated)',
-                    borderColor: 'var(--border-subtle)',
-                  }}
-                >
-                  <div>
-                    <div className="text-sm font-medium">{item.title}</div>
-                    <div className="mt-0.5 text-xs leading-snug" style={{ color: 'var(--text-secondary)' }}>
-                      {item.desc}
-                    </div>
-                  </div>
-                  <span
-                    className="relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors"
-                    style={{
-                      backgroundColor: enabled ? 'var(--accent-red)' : 'var(--bg-subtle)',
-                    }}
-                  >
-                    <span
-                      className="inline-block h-4.5 w-4.5 transform rounded-full bg-white shadow transition-transform"
-                      style={{
-                        transform: enabled ? 'translateX(22px)' : 'translateX(3px)',
-                      }}
-                    />
-                  </span>
-                </button>
-              );
-            })}
+          <div
+            className="grid grid-cols-2 gap-1.5 rounded-2xl p-1"
+            style={{ backgroundColor: 'var(--bg-elevated)' }}
+          >
+            <button
+              type="button"
+              onClick={() => onChangeTheme('dark')}
+              className="flex items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-semibold transition-all"
+              style={{
+                backgroundColor: theme === 'dark' ? 'var(--bg-card)' : 'transparent',
+                color: theme === 'dark' ? 'var(--text-primary)' : 'var(--text-secondary)',
+              }}
+            >
+              <Moon size={15} /> Dark Mode
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeTheme('light')}
+              className="flex items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-semibold transition-all"
+              style={{
+                backgroundColor: theme === 'light' ? 'var(--bg-card)' : 'transparent',
+                color: theme === 'light' ? 'var(--text-primary)' : 'var(--text-secondary)',
+              }}
+            >
+              <Sun size={15} /> Light Mode
+            </button>
           </div>
         </div>
 
@@ -222,9 +318,13 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
             color: 'var(--text-secondary)',
           }}
         >
-          <ShieldCheck size={16} className="mt-0.5 shrink-0" style={{ color: 'var(--clip-teal-border)' }} />
+          <ShieldCheck
+            size={16}
+            className="mt-0.5 shrink-0"
+            style={{ color: 'var(--clip-teal-border)' }}
+          />
           <span>
-            <strong>100 % lokal & privat:</strong> Alle Aufnahmen werden ausschließlich lokal auf deinem Gerät (IndexedDB) gespeichert und niemals an Server übertragen.
+            <strong>100 % lokal & privat:</strong> Alle Klangfilter und Aufnahmen laufen direkt auf deinem Gerät – keine Cloud, keine Gebühren, kein Qualitätsverlust.
           </span>
         </div>
       </div>

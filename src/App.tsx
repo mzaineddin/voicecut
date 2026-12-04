@@ -10,9 +10,11 @@ import {
   FileText,
   AlertTriangle,
   X,
+  Sparkles,
 } from 'lucide-react';
 import {
   getClipEffectiveDuration,
+  VOICE_PRESET_INFO,
   type AudioClip,
   type BrowserCapabilities,
   type Project,
@@ -504,13 +506,13 @@ export default function App() {
     try {
       // If playhead is near the end, restart seamlessly from 0
       const startAt = playheadTime >= savedTotalDuration - 0.08 ? 0 : playheadTime;
-      await player.playTimeline(clips, startAt);
+      await player.playTimeline(clips, startAt, project?.audioSettings);
     } catch (err) {
       setErrorBanner(
         err instanceof Error ? `Wiedergabe fehlgeschlagen: ${err.message}` : 'Wiedergabe fehlgeschlagen.',
       );
     }
-  }, [isRecording, clips, isPlaying, playheadTime, savedTotalDuration]);
+  }, [isRecording, clips, isPlaying, playheadTime, savedTotalDuration, project?.audioSettings]);
 
   // Play only selected clip
   const handlePlaySelectedClip = useCallback(async () => {
@@ -524,13 +526,13 @@ export default function App() {
     }
 
     try {
-      await player.playSingleClip(selectedClip, clipStart);
+      await player.playSingleClip(selectedClip, clipStart, project?.audioSettings);
     } catch (err) {
       setErrorBanner(
         err instanceof Error ? `Wiedergabe fehlgeschlagen: ${err.message}` : 'Wiedergabe fehlgeschlagen.',
       );
     }
-  }, [selectedClip, selectedClipIndex, clips, isRecording]);
+  }, [selectedClip, selectedClipIndex, clips, isRecording, project?.audioSettings]);
 
   // Delete specific selected clip
   const handleDeleteSelectedClip = useCallback(async () => {
@@ -737,6 +739,28 @@ export default function App() {
         </button>
 
         <div className="flex items-center gap-1.5">
+          {(project.audioSettings.voicePreset !== 'original' ||
+            project.audioSettings.noiseReduction) && (
+            <button
+              type="button"
+              onClick={() => setShowSettings(true)}
+              disabled={isRecording}
+              aria-label="Aktive Klangeinstellungen"
+              className="flex h-8 items-center gap-1 rounded-full px-2.5 text-[11px] font-semibold transition-opacity disabled:opacity-40"
+              style={{
+                backgroundColor: 'rgba(31, 122, 112, 0.2)',
+                color: 'var(--clip-teal-border)',
+              }}
+            >
+              <Sparkles size={12} />
+              <span>
+                {project.audioSettings.voicePreset !== 'original'
+                  ? VOICE_PRESET_INFO[project.audioSettings.voicePreset].shortLabel
+                  : 'Filter'}
+              </span>
+            </button>
+          )}
+
           {!project.teleprompterVisible && (
             <button
               type="button"
@@ -902,7 +926,7 @@ export default function App() {
             onSeek={(sec) => {
               setPlayheadTime(sec);
               if (isPlaying) {
-                void playerRef.current?.playTimeline(clips, sec);
+                void playerRef.current?.playTimeline(clips, sec, project.audioSettings);
               }
             }}
           />
@@ -1100,6 +1124,9 @@ export default function App() {
         <SettingsSheet
           theme={theme}
           project={project}
+          hasClips={clips.length > 0}
+          isPlaying={isPlaying}
+          onToggleTestPlay={() => void handleTogglePlayAll()}
           onChangeTheme={setTheme}
           onUpdateProject={handleUpdateProject}
           onClose={() => setShowSettings(false)}
