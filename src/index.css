@@ -1,0 +1,134 @@
+@import "tailwindcss";
+
+:root {
+  --bg-app: #0b0c0f;
+  --bg-card: #15171d;
+  --bg-elevated: #1e212a;
+  --bg-subtle: #252934;
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --text-primary: #f5f6f8;
+  --text-secondary: #98a0ae;
+  --text-muted: #6c7382;
+  --accent-red: #f0324b;
+  --accent-red-hover: #ff4760;
+  --clip-teal: #1f7a70;
+  --clip-teal-border: #2c9c90;
+  --clip-red: #b53a49;
+  --clip-red-border: #ef4d61;
+  --cta-bg: #ffffff;
+  --cta-text: #0b0c0f;
+  --playhead: #ffffff;
+  color-scheme: dark;
+}
+
+html.light {
+  --bg-app: #f3f4f6;
+  --bg-card: #ffffff;
+  --bg-elevated: #eceef2;
+  --bg-subtle: #e2e5ec;
+  --border-subtle: rgba(15, 23, 42, 0.08);
+  --border-strong: rgba(15, 23, 42, 0.18);
+  --text-primary: #111318;
+  --text-secondary: #525b6b;
+  --text-muted: #788296;
+  --accent-red: #e11d48;
+  --accent-red-hover: #f43f5e;
+  --clip-teal: #1b756b;
+  --clip-teal-border: #259488;
+  --clip-red: #c23346;
+  --clip-red-border: #e11d48;
+  --cta-bg: #111318;
+  --cta-text: #ffffff;
+  --playhead: #111318;
+  color-scheme: light;
+}
+
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  height: 100dvh;
+  background-color: var(--bg-app);
+  color: var(--text-primary);
+  font-family:
+    -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Inter', system-ui,
+    sans-serif;
+  -webkit-font-smoothing: antialiased;
+  overscroll-behavior-y: none;
+  touch-action: manipulation;
+}
+
+.safe-top {
+  padding-top: max(env(safe-area-inset-top), 10px);
+}
+
+.safe-bottom {
+  padding-bottom: max(env(safe-area-inset-bottom), 14px);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle horizontal timeline scrollbar */
+.timeline-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+.timeline-scroll::-webkit-scrollbar {
+  height: 5px;
+}
+
+.timeline-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.timeline-scroll::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 9999px;
+}
+
+/* Recording pulse ring */
+@keyframes recordPulse {
+  0% {
+    transform: scale(1);
+    opacity: 0.55;
+  }
+  70% {
+    transform: scale(1.28);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.28);
+    opacity: 0;
+  }
+}
+
+.animate-record-pulse {
+  animation: recordPulse 1.5s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+@keyframes sheetSlideUp {
+  from {
+    transform: translateY(20px);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+.animate-sheet-up {
+  animation: sheetSlideUp 0.2s ease-out;
+}
