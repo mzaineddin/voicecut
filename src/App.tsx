@@ -45,6 +45,7 @@ import {
 } from './audio/recorder';
 import { TimelinePlayer } from './audio/player';
 import { createId, formatTimeCentis, formatTimeShort } from './utils/format';
+import { ScreenWakeLock, triggerHaptic } from './utils/device';
 import { TeleprompterCard } from './components/TeleprompterCard';
 import { AudioTimeline } from './components/AudioTimeline';
 import { ClipActionBar } from './components/ClipActionBar';
@@ -90,6 +91,10 @@ export default function App() {
 
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [lastRemovedClip, setLastRemovedClip] = useState<{
+    clip: AudioClip;
+    index: number;
+  } | null>(null);
 
   const [capabilities, setCapabilities] = useState<BrowserCapabilities>({
     hasMediaDevices: true,
@@ -104,7 +109,11 @@ export default function App() {
 
   const recorderRef = useRef<VoiceRecorder | null>(null);
   const playerRef = useRef<TimelinePlayer | null>(null);
+  const wakeLockRef = useRef<ScreenWakeLock | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const holdTimerRef = useRef<number | null>(null);
+  const isHoldRecordingRef = useRef(false);
+  const skipNextRecordClickRef = useRef(false);
   const projectRef = useRef<Project | null>(null);
   const clipsRef = useRef<AudioClip[]>([]);
   const replacingClipIdRef = useRef<string | null>(null);
@@ -113,15 +122,19 @@ export default function App() {
   clipsRef.current = clips;
   replacingClipIdRef.current = replacingClipId;
 
-  const showToast = useCallback((msg: string) => {
+  const showToast = useCallback((msg: string, durationMs = 2600, keepUndoRestore = false) => {
     setToast(msg);
+    if (!keepUndoRestore) {
+      setLastRemovedClip(null);
+    }
     if (toastTimerRef.current !== null) {
       window.clearTimeout(toastTimerRef.current);
     }
     toastTimerRef.current = window.setTimeout(() => {
       setToast(null);
+      setLastRemovedClip(null);
       toastTimerRef.current = null;
-    }, 2600);
+    }, durationMs);
   }, []);
 
   // Apply theme to <html> and theme-color meta tag
@@ -252,6 +265,7 @@ export default function App() {
       },
       onInterrupted: (result, reason) => {
         setIsRecording(false);
+        void wakeLockRef.current?.release();
         setErrorBanner(reason);
         if (result) {
           void finalizeRecordingResult(result, replacingClipIdRef.current);
@@ -259,6 +273,7 @@ export default function App() {
       },
     });
     recorderRef.current = recorder;
+    wakeLockRef.current = new ScreenWakeLock();
 
     const player = new TimelinePlayer({
       onTimeUpdate: (t) => setPlayheadTime(t),
@@ -295,6 +310,8 @@ export default function App() {
 
     return () => {
       active = false;
+      if (holdTimerRef.current !== null) window.clearTimeout(holdTimerRef.current);
+      void wakeLockRef.current?.release();
       recorder.dispose();
       player.dispose();
     };
@@ -342,12 +359,15 @@ export default function App() {
     if (!recorder) return;
 
     if (isRecording) {
+      triggerHaptic(10);
       try {
         const result = await recorder.stop();
         setIsRecording(false);
+        void wakeLockRef.current?.release();
         await finalizeRecordingResult(result, replacingClipId);
       } catch (err) {
         setIsRecording(false);
+        void wakeLockRef.current?.release();
         setErrorBanner(translateMicError(err));
       }
       return;
@@ -355,6 +375,8 @@ export default function App() {
 
     // Stop playback before starting a new recording
     playerRef.current?.stop();
+    setLastRemovedClip(null);
+    triggerHaptic(16);
 
     try {
       setLiveElapsed(0);
@@ -364,18 +386,78 @@ export default function App() {
         noiseSuppression: project.audioSettings.noiseReduction,
       });
       setIsRecording(true);
+      void wakeLockRef.current?.acquire();
     } catch (err) {
       setIsRecording(false);
+      void wakeLockRef.current?.release();
       setErrorBanner(translateMicError(err));
     }
   }, [isProcessingClip, project, isRecording, finalizeRecordingResult, replacingClipId]);
 
-  // 1-Click Undo Last Clip
+  // Hybrid Tap-OR-Hold support (quick tap = toggle, press & hold >= 450ms = release to stop)
+  const handleRecordPointerDown = useCallback(() => {
+    if (isRecording || isProcessingClip || !project) return;
+    isHoldRecordingRef.current = false;
+    if (holdTimerRef.current !== null) {
+      window.clearTimeout(holdTimerRef.current);
+    }
+    holdTimerRef.current = window.setTimeout(() => {
+      holdTimerRef.current = null;
+      if (!recorderRef.current?.isRecording) {
+        isHoldRecordingRef.current = true;
+        skipNextRecordClickRef.current = true;
+        void handleToggleRecord();
+      }
+    }, 450);
+  }, [isRecording, isProcessingClip, project, handleToggleRecord]);
+
+  const handleRecordPointerUp = useCallback(() => {
+    if (holdTimerRef.current !== null) {
+      window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+    if (isHoldRecordingRef.current) {
+      isHoldRecordingRef.current = false;
+      if (recorderRef.current?.isRecording) {
+        void handleToggleRecord();
+      }
+    }
+  }, [handleToggleRecord]);
+
+  const handleRecordClick = useCallback(() => {
+    if (skipNextRecordClickRef.current) {
+      skipNextRecordClickRef.current = false;
+      return;
+    }
+    void handleToggleRecord();
+  }, [handleToggleRecord]);
+
+  // Restore recently undone/deleted clip within 5s safety window
+  const handleRestoreLastRemoved = useCallback(async () => {
+    if (!lastRemovedClip || !project || isRecording) return;
+    const { clip, index } = lastRemovedClip;
+    const insertAt = Math.max(0, Math.min(index, clips.length));
+    const nextClips = [...clips];
+    nextClips.splice(insertAt, 0, clip);
+
+    const savedProject = await saveClipAndUpdateProject(project, clip, nextClips);
+    setClips(nextClips);
+    setProject(savedProject);
+    setLastRemovedClip(null);
+    const nextTotal = nextClips.reduce((sum, c) => sum + getClipEffectiveDuration(c), 0);
+    setPlayheadTime(nextTotal);
+    void refreshProjectList();
+    showToast('Abschnitt wiederhergestellt', 2000);
+  }, [lastRemovedClip, project, isRecording, clips, refreshProjectList, showToast]);
+
+  // 1-Click Undo Last Clip (with 5-second restore safety net in toast)
   const handleUndoLastClip = useCallback(async () => {
     if (isRecording || isProcessingClip || !project || clips.length === 0) return;
     playerRef.current?.stop();
+    triggerHaptic([10, 30, 10]);
 
-    const lastClip = clips[clips.length - 1];
+    const removedIndex = clips.length - 1;
+    const lastClip = clips[removedIndex];
     const remaining = clips.slice(0, -1);
 
     playerRef.current?.evictBuffer(lastClip.id);
@@ -385,10 +467,11 @@ export default function App() {
     const updatedProject = await removeClipAndUpdateProject(project, lastClip.id, remaining);
     setClips(remaining);
     setProject(updatedProject);
+    setLastRemovedClip({ clip: lastClip, index: removedIndex });
     const nextTotal = remaining.reduce((sum, c) => sum + getClipEffectiveDuration(c), 0);
     setPlayheadTime(nextTotal);
     void refreshProjectList();
-    showToast('Letzter Abschnitt entfernt');
+    showToast('Letzter Abschnitt entfernt', 5000, true);
   }, [
     isRecording,
     isProcessingClip,
@@ -457,11 +540,12 @@ export default function App() {
     const updatedProject = await removeClipAndUpdateProject(project, selectedClip.id, remaining);
     setClips(remaining);
     setProject(updatedProject);
+    setLastRemovedClip({ clip: selectedClip, index: selectedClipIndex });
     const nextTotal = remaining.reduce((sum, c) => sum + getClipEffectiveDuration(c), 0);
     setPlayheadTime(Math.min(playheadTime, nextTotal));
     void refreshProjectList();
-    showToast('Abschnitt gelöscht');
-  }, [selectedClip, project, isRecording, clips, replacingClipId, playheadTime, refreshProjectList, showToast]);
+    showToast('Abschnitt gelöscht', 5000, true);
+  }, [selectedClip, selectedClipIndex, project, isRecording, clips, replacingClipId, playheadTime, refreshProjectList, showToast]);
 
   // Reorder selected clip left / right
   const handleMoveSelectedClip = useCallback(
@@ -844,18 +928,32 @@ export default function App() {
         )}
       </main>
 
-      {/* Subtle Toast Feedback */}
+      {/* Subtle Toast Feedback with optional 5s Restore button */}
       {toast && (
         <div
           role="status"
-          className="pointer-events-none fixed top-14 left-1/2 z-40 -translate-x-1/2 rounded-full px-4 py-1.5 text-xs font-medium shadow-lg"
+          className="fixed top-14 left-1/2 z-40 flex -translate-x-1/2 items-center gap-2.5 rounded-full px-4 py-1.5 text-xs font-medium shadow-lg"
           style={{
             backgroundColor: 'var(--bg-elevated)',
             color: 'var(--text-primary)',
             border: '1px solid var(--border-strong)',
           }}
         >
-          {toast}
+          <span>{toast}</span>
+          {lastRemovedClip && !isRecording && (
+            <button
+              type="button"
+              data-testid="restore-undo-btn"
+              onClick={() => void handleRestoreLastRemoved()}
+              className="rounded-full px-2 py-0.5 text-[11px] font-semibold"
+              style={{
+                backgroundColor: 'rgba(44, 156, 144, 0.22)',
+                color: 'var(--clip-teal-border)',
+              }}
+            >
+              Wiederherstellen
+            </button>
+          )}
         </div>
       )}
 
@@ -896,7 +994,10 @@ export default function App() {
               <button
                 type="button"
                 data-testid="record-btn"
-                onClick={() => void handleToggleRecord()}
+                onPointerDown={handleRecordPointerDown}
+                onPointerUp={handleRecordPointerUp}
+                onPointerCancel={handleRecordPointerUp}
+                onClick={handleRecordClick}
                 disabled={isProcessingClip}
                 aria-label={
                   isRecording
@@ -905,9 +1006,10 @@ export default function App() {
                       ? 'Ausgewählten Abschnitt neu aufnehmen'
                       : 'Aufnehmen'
                 }
-                className="relative flex h-[76px] w-[76px] items-center justify-center rounded-full text-white shadow-lg transition-transform active:scale-95 disabled:opacity-60"
+                className="relative flex h-[76px] w-[76px] select-none items-center justify-center rounded-full text-white shadow-lg transition-transform active:scale-95 disabled:opacity-60"
                 style={{
                   backgroundColor: 'var(--accent-red)',
+                  WebkitTouchCallout: 'none',
                   boxShadow: isRecording
                     ? '0 0 28px rgba(240, 50, 75, 0.55)'
                     : '0 8px 24px rgba(240, 50, 75, 0.35)',

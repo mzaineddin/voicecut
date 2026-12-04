@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { getClipEffectiveDuration, type AudioClip } from '../types';
 
 interface AudioTimelineProps {
@@ -15,8 +15,8 @@ interface AudioTimelineProps {
   onSeek: (timeSeconds: number) => void;
 }
 
-const PIXELS_PER_SECOND = 28;
-const MIN_CLIP_WIDTH_PX = 36;
+const PIXELS_PER_SECOND = 44;
+const MIN_CLIP_WIDTH_PX = 20;
 
 /**
  * Slices a clip's stored peaks proportionally to its [trimStart, trimEnd] bounds.
@@ -34,7 +34,7 @@ function getTrimmedPeaks(clip: AudioClip): number[] {
 }
 
 /**
- * Downsamples or upsamples peaks array to a desired bar count so waveform bars fill the clip evenly.
+ * Resamples peaks array to a desired bar count so waveform bars fill the clip evenly.
  */
 function resamplePeaks(peaks: number[], targetBars: number): number[] {
   const count = Math.max(4, targetBars);
@@ -62,6 +62,8 @@ export const AudioTimeline: React.FC<AudioTimelineProps> = ({
   onSeek,
 }) => {
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const rulerRef = useRef<HTMLDivElement | null>(null);
+  const [isScrubbing, setIsScrubbing] = useState(false);
 
   const clipLayouts = useMemo(() => {
     let cursorSec = 0;
@@ -92,7 +94,7 @@ export const AudioTimeline: React.FC<AudioTimelineProps> = ({
 
   const isAppendingRecording = isRecording && !replacingClipId;
   const liveWidthPx = isAppendingRecording
-    ? Math.max(24, liveRecordingElapsed * PIXELS_PER_SECOND)
+    ? Math.max(20, liveRecordingElapsed * PIXELS_PER_SECOND)
     : 0;
 
   const displayedTotalDuration = isAppendingRecording
@@ -100,17 +102,17 @@ export const AudioTimeline: React.FC<AudioTimelineProps> = ({
     : savedDuration;
 
   const rulerMaxSeconds = Math.max(
-    30,
-    targetDuration ? Math.ceil(targetDuration / 5) * 5 + 5 : 30,
-    Math.ceil((displayedTotalDuration + 10) / 5) * 5,
+    15,
+    targetDuration ? Math.ceil(targetDuration / 5) * 5 + 5 : 20,
+    Math.ceil((displayedTotalDuration + 8) / 5) * 5,
   );
 
   const trackWidthPx = Math.max(
     rulerMaxSeconds * PIXELS_PER_SECOND,
-    savedWidthPx + liveWidthPx + 120,
+    savedWidthPx + liveWidthPx + 140,
   );
 
-  // Convert playheadTime (seconds) -> pixel X coordinate accurately across clips
+  // Convert playheadTime (seconds) -> exact pixel X coordinate across clips
   const playheadX = useMemo(() => {
     if (isAppendingRecording) {
       return savedWidthPx + liveWidthPx;
@@ -129,7 +131,7 @@ export const AudioTimeline: React.FC<AudioTimelineProps> = ({
   // Auto-scroll smoothly while recording or playing
   useEffect(() => {
     const el = scrollRef.current;
-    if (!el) return;
+    if (!el || isScrubbing) return;
     if (isRecording || isPlaying) {
       const visibleWidth = el.clientWidth;
       const targetScroll = playheadX - visibleWidth * 0.72;
@@ -137,12 +139,12 @@ export const AudioTimeline: React.FC<AudioTimelineProps> = ({
         el.scrollLeft = Math.max(0, targetScroll);
       }
     }
-  }, [playheadX, isRecording, isPlaying]);
+  }, [playheadX, isRecording, isPlaying, isScrubbing]);
 
-  const handleRulerSeek = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (isRecording || clipLayouts.length === 0) return;
-    const rect = e.currentTarget.getBoundingClientRect();
-    const clickX = Math.max(0, e.clientX - rect.left);
+  const seekAtClientX = (clientX: number) => {
+    if (isRecording || clipLayouts.length === 0 || !rulerRef.current) return;
+    const rect = rulerRef.current.getBoundingClientRect();
+    const clickX = Math.max(0, clientX - rect.left);
 
     for (const item of clipLayouts) {
       if (clickX <= item.leftPx + item.widthPx) {
@@ -152,6 +154,28 @@ export const AudioTimeline: React.FC<AudioTimelineProps> = ({
       }
     }
     onSeek(savedDuration);
+  };
+
+  const handleRulerPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (isRecording || clipLayouts.length === 0) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setIsScrubbing(true);
+    seekAtClientX(e.clientX);
+  };
+
+  const handleRulerPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!isScrubbing) return;
+    seekAtClientX(e.clientX);
+  };
+
+  const handleRulerPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!isScrubbing) return;
+    setIsScrubbing(false);
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
   };
 
   const ticks: number[] = [];
@@ -170,10 +194,14 @@ export const AudioTimeline: React.FC<AudioTimelineProps> = ({
           className="relative px-3"
           style={{ width: `${trackWidthPx + 24}px`, minWidth: '100%' }}
         >
-          {/* Time Ruler */}
+          {/* Time Ruler (supports tap & smooth finger-drag scrubbing) */}
           <div
-            onClick={handleRulerSeek}
-            className="relative mb-2 h-7 cursor-pointer"
+            ref={rulerRef}
+            onPointerDown={handleRulerPointerDown}
+            onPointerMove={handleRulerPointerMove}
+            onPointerUp={handleRulerPointerUp}
+            onPointerCancel={handleRulerPointerUp}
+            className="relative mb-2 h-8 cursor-pointer touch-none"
             role="slider"
             aria-label="Zeitachse"
             aria-valuemin={0}
@@ -199,7 +227,7 @@ export const AudioTimeline: React.FC<AudioTimelineProps> = ({
                     {sec}s
                   </span>
                   <div
-                    className="mt-1 h-2 w-[1.5px] rounded-full"
+                    className="mt-1 h-2.5 w-[1.5px] rounded-full"
                     style={{
                       backgroundColor: isTargetMark
                         ? 'var(--accent-red)'
@@ -209,11 +237,25 @@ export const AudioTimeline: React.FC<AudioTimelineProps> = ({
                 </div>
               );
             })}
+
+            {/* Subtle 1-second intermediate ticks */}
+            {Array.from({ length: rulerMaxSeconds }, (_, s) => s)
+              .filter((s) => s % 5 !== 0)
+              .map((sec) => (
+                <div
+                  key={`sub-${sec}`}
+                  className="absolute bottom-0.5 h-1 w-[1px] opacity-35"
+                  style={{
+                    left: `${sec * PIXELS_PER_SECOND}px`,
+                    backgroundColor: 'var(--border-strong)',
+                  }}
+                />
+              ))}
           </div>
 
           {/* Clips Track */}
           <div
-            className="relative flex h-[92px] items-center"
+            className="relative flex h-[96px] items-center"
             onClick={(e) => {
               if (e.target === e.currentTarget) {
                 onSelectClip(null);
@@ -223,7 +265,7 @@ export const AudioTimeline: React.FC<AudioTimelineProps> = ({
             {/* Subtle target duration vertical guide */}
             {targetDuration !== null && targetDuration > 0 && (
               <div
-                className="pointer-events-none absolute top-0 bottom-0 border-l border-dashed opacity-40"
+                className="pointer-events-none absolute top-0 bottom-0 border-l border-dashed opacity-45"
                 style={{
                   left: `${targetDuration * PIXELS_PER_SECOND}px`,
                   borderColor: 'var(--accent-red)',
@@ -234,7 +276,7 @@ export const AudioTimeline: React.FC<AudioTimelineProps> = ({
             {/* Empty state hint */}
             {clips.length === 0 && !isRecording && (
               <div
-                className="flex h-[84px] w-full max-w-[340px] items-center justify-center rounded-2xl border border-dashed px-4 text-center text-xs"
+                className="flex h-[88px] w-full max-w-[340px] items-center justify-center rounded-2xl border border-dashed px-4 text-center text-xs"
                 style={{
                   borderColor: 'var(--border-strong)',
                   color: 'var(--text-muted)',
@@ -246,12 +288,12 @@ export const AudioTimeline: React.FC<AudioTimelineProps> = ({
             )}
 
             {/* Saved Audio Clips (arranged seamlessly back-to-back, zero audio gaps) */}
-            {clipLayouts.map(({ clip, index, widthPx }) => {
+            {clipLayouts.map(({ clip, index, widthPx, duration }) => {
               const isSelected = clip.id === selectedClipId;
               const isBeingReplaced = clip.id === replacingClipId;
               const isReplacingLive = isBeingReplaced && isRecording;
 
-              const barCount = Math.max(6, Math.floor((widthPx - 14) / 5));
+              const barCount = Math.max(5, Math.floor((widthPx - 12) / 5));
               const rawPeaks = isReplacingLive ? liveRecordingPeaks : getTrimmedPeaks(clip);
               const bars = resamplePeaks(rawPeaks, barCount);
 
@@ -267,9 +309,9 @@ export const AudioTimeline: React.FC<AudioTimelineProps> = ({
                       onSelectClip(isSelected ? null : clip.id);
                     }
                   }}
-                  aria-label={`Audioabschnitt ${index + 1}, ${getClipEffectiveDuration(clip).toFixed(1)} Sekunden`}
+                  aria-label={`Audioabschnitt ${index + 1}, ${duration.toFixed(1)} Sekunden`}
                   aria-pressed={isSelected}
-                  className="group relative mr-[2px] flex h-[84px] shrink-0 items-center justify-center overflow-hidden rounded-[14px] border-2 px-1.5 transition-all"
+                  className="group relative mr-[2px] flex h-[88px] shrink-0 items-center justify-center overflow-hidden rounded-[14px] border-2 px-1.5 transition-all"
                   style={{
                     width: `${Math.max(MIN_CLIP_WIDTH_PX, widthPx - 2)}px`,
                     backgroundColor: isCrimson ? 'var(--clip-red)' : 'var(--clip-teal)',
@@ -286,6 +328,13 @@ export const AudioTimeline: React.FC<AudioTimelineProps> = ({
                     {index + 1}
                   </span>
 
+                  {/* Clip duration badge on wider clips */}
+                  {widthPx >= 64 && (
+                    <span className="pointer-events-none absolute right-1.5 bottom-1 rounded bg-black/25 px-1 text-[9px] font-medium text-white/85 tabular-nums">
+                      {duration.toFixed(1).replace('.', ',')}s
+                    </span>
+                  )}
+
                   {/* Waveform bars */}
                   <div className="flex h-full w-full items-center justify-center gap-[2.5px]">
                     {bars.map((peak, bIdx) => (
@@ -293,7 +342,7 @@ export const AudioTimeline: React.FC<AudioTimelineProps> = ({
                         key={bIdx}
                         className="w-[2.5px] rounded-full bg-white/90"
                         style={{
-                          height: `${Math.max(12, Math.round(peak * 68))}%`,
+                          height: `${Math.max(12, Math.round(peak * 66))}%`,
                         }}
                       />
                     ))}
@@ -306,7 +355,7 @@ export const AudioTimeline: React.FC<AudioTimelineProps> = ({
             {isAppendingRecording && (
               <div
                 data-testid="live-recording-clip"
-                className="relative flex h-[84px] shrink-0 items-center justify-center overflow-hidden rounded-[14px] border-2 px-1.5"
+                className="relative flex h-[88px] shrink-0 items-center justify-center overflow-hidden rounded-[14px] border-2 px-1.5"
                 style={{
                   width: `${liveWidthPx}px`,
                   backgroundColor: 'var(--clip-red)',
@@ -326,7 +375,7 @@ export const AudioTimeline: React.FC<AudioTimelineProps> = ({
                       key={idx}
                       className="w-[2.5px] shrink-0 rounded-full bg-white/95"
                       style={{
-                        height: `${Math.max(12, Math.round(peak * 70))}%`,
+                        height: `${Math.max(12, Math.round(peak * 68))}%`,
                       }}
                     />
                   ))}

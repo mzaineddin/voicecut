@@ -1,9 +1,20 @@
-import React, { useState } from 'react';
-import { Download, Share2, X, CheckCircle2, Loader2, Sparkles, AlertCircle } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Download,
+  Share2,
+  X,
+  CheckCircle2,
+  Loader2,
+  Sparkles,
+  AlertCircle,
+  Play,
+  Square,
+} from 'lucide-react';
 import type { AudioClip, BrowserCapabilities, ExportFormat, Project } from '../types';
-import { mergeClipsToPCM } from '../audio/processor';
+import { mergeClipsToPCM, type PCMData } from '../audio/processor';
 import {
   downloadAudioFile,
+  encodeWavBlob,
   exportPCMToFormat,
   shareAudioFile,
   type ExportResult,
@@ -29,26 +40,95 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
 }) => {
   const [format, setFormat] = useState<ExportFormat>('wav');
   const [isExporting, setIsExporting] = useState(false);
+  const [isPreviewLoading, setIsPreviewLoading] = useState(false);
+  const [isPreviewPlaying, setIsPreviewPlaying] = useState(false);
+  const [previewDuration, setPreviewDuration] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
-  const [lastResult, setLastResult] = useState<ExportResult | null>(null);
+
+  const cachedPcmRef = useRef<PCMData | null>(null);
+  const lastResultRef = useRef<ExportResult | null>(null);
+  const previewAudioRef = useRef<HTMLAudioElement | null>(null);
+  const previewUrlRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (previewAudioRef.current) {
+        previewAudioRef.current.pause();
+        previewAudioRef.current = null;
+      }
+      if (previewUrlRef.current) {
+        URL.revokeObjectURL(previewUrlRef.current);
+        previewUrlRef.current = null;
+      }
+    };
+  }, []);
 
   const activeEnhancements: string[] = [];
   if (project.audioSettings.noiseReduction) activeEnhancements.push('Rauschunterdrückung');
   if (project.audioSettings.normalizeLoudness) activeEnhancements.push('Normalisierung');
   if (project.audioSettings.trimSilence) activeEnhancements.push('Stille entfernen');
 
-  const buildExport = async (): Promise<ExportResult> => {
-    if (lastResult && lastResult.format === format) {
-      return lastResult;
-    }
+  const getMergedPCM = async (): Promise<PCMData> => {
+    if (cachedPcmRef.current) return cachedPcmRef.current;
     const pcm = await mergeClipsToPCM(clips, bufferCache, project.audioSettings);
+    cachedPcmRef.current = pcm;
+    setPreviewDuration(pcm.duration);
+    return pcm;
+  };
+
+  const stopPreview = () => {
+    if (previewAudioRef.current) {
+      previewAudioRef.current.pause();
+      previewAudioRef.current.currentTime = 0;
+    }
+    setIsPreviewPlaying(false);
+  };
+
+  const handleTogglePreview = async () => {
+    if (isPreviewPlaying) {
+      stopPreview();
+      return;
+    }
+    setError(null);
+    setIsPreviewLoading(true);
+    try {
+      if (!previewUrlRef.current) {
+        const pcm = await getMergedPCM();
+        const wavBlob = encodeWavBlob(pcm);
+        previewUrlRef.current = URL.createObjectURL(wavBlob);
+      }
+      if (!previewAudioRef.current) {
+        const audio = new Audio(previewUrlRef.current);
+        audio.onended = () => setIsPreviewPlaying(false);
+        audio.onerror = () => {
+          setIsPreviewPlaying(false);
+          setError('Vorschau konnte nicht abgespielt werden.');
+        };
+        previewAudioRef.current = audio;
+      }
+      previewAudioRef.current.currentTime = 0;
+      await previewAudioRef.current.play();
+      setIsPreviewPlaying(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Vorschau fehlgeschlagen.');
+    } finally {
+      setIsPreviewLoading(false);
+    }
+  };
+
+  const buildExport = async (): Promise<ExportResult> => {
+    if (lastResultRef.current && lastResultRef.current.format === format) {
+      return lastResultRef.current;
+    }
+    const pcm = await getMergedPCM();
     const res = await exportPCMToFormat(pcm, project.name, format);
-    setLastResult(res);
+    lastResultRef.current = res;
     return res;
   };
 
   const handleShare = async () => {
+    stopPreview();
     setError(null);
     setStatusMessage(null);
     setIsExporting(true);
@@ -69,6 +149,7 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
   };
 
   const handleDownload = async () => {
+    stopPreview();
     setError(null);
     setStatusMessage(null);
     setIsExporting(true);
@@ -113,6 +194,8 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
     },
   ];
 
+  const shownDuration = previewDuration ?? totalDuration;
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-end justify-center bg-black/65 backdrop-blur-xs sm:items-center sm:p-4"
@@ -135,7 +218,7 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
             <h2 className="m-0 text-lg font-bold">Audio exportieren</h2>
             <p className="m-0 mt-0.5 text-xs tabular-nums" style={{ color: 'var(--text-secondary)' }}>
               {clips.length} {clips.length === 1 ? 'Abschnitt' : 'Abschnitte'} ·{' '}
-              {formatTimeCentis(totalDuration)} · ohne Pausen zusammengefügt
+              {formatTimeCentis(shownDuration)} · ohne Pausen zusammengefügt
             </p>
           </div>
           <button
@@ -150,19 +233,47 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
           </button>
         </div>
 
-        {/* Active enhancements summary */}
-        {activeEnhancements.length > 0 && (
-          <div
-            className="mb-3 flex items-center gap-2 rounded-xl px-3 py-2 text-xs"
+        {/* Active enhancements summary + Final Mix Preview button */}
+        <div
+          className="mb-3 flex items-center justify-between gap-2 rounded-2xl border px-3 py-2.5"
+          style={{
+            backgroundColor: 'var(--bg-elevated)',
+            borderColor: 'var(--border-subtle)',
+          }}
+        >
+          <div className="min-w-0 flex-1">
+            <div className="text-xs font-semibold">Fertigen Mix vorhören</div>
+            <div className="truncate text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+              {activeEnhancements.length > 0 ? (
+                <span className="inline-flex items-center gap-1" style={{ color: 'var(--clip-teal-border)' }}>
+                  <Sparkles size={11} /> {activeEnhancements.join(' · ')}
+                </span>
+              ) : (
+                'Exakt so klingt deine exportierte Audiodatei'
+              )}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            data-testid="export-preview-btn"
+            disabled={isPreviewLoading || isExporting || clips.length === 0}
+            onClick={() => void handleTogglePreview()}
+            className="flex h-9 shrink-0 items-center gap-1.5 rounded-xl px-3 text-xs font-semibold text-white transition-opacity disabled:opacity-50"
             style={{
-              backgroundColor: 'rgba(31, 122, 112, 0.16)',
-              color: 'var(--clip-teal-border)',
+              backgroundColor: isPreviewPlaying ? 'var(--accent-red)' : 'var(--clip-teal)',
             }}
           >
-            <Sparkles size={14} className="shrink-0" />
-            <span>Aktiv: {activeEnhancements.join(' · ')}</span>
-          </div>
-        )}
+            {isPreviewLoading ? (
+              <Loader2 size={14} className="animate-spin" />
+            ) : isPreviewPlaying ? (
+              <Square size={13} fill="currentColor" />
+            ) : (
+              <Play size={13} fill="currentColor" />
+            )}
+            <span>{isPreviewPlaying ? 'Stopp' : 'Anhören'}</span>
+          </button>
+        </div>
 
         {/* Format Picker */}
         <div className="mb-4 space-y-2">

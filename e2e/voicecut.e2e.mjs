@@ -132,7 +132,7 @@ async function main() {
     assert(durAfter3Bad > durAfter2 + 0.3, `Expected duration after clip 3 (${durAfter3Bad}s) > clip 2 (${durAfter2}s)`);
     console.log(`  ✓ Clip 3 (Fehler) aufgenommen (Gesamt: ${durAfter3Bad.toFixed(2)}s)`);
 
-    // Step 4: Undo ONLY sentence 3 with 1 click
+    // Step 4: Undo ONLY sentence 3 with 1 click (+ verify Wiederherstellen safety net exists)
     console.log('Step 4: Nur den dritten Satz mit 1 Klick rückgängig machen...');
     await page.getByTestId('undo-btn').click();
     await page.waitForFunction(
@@ -143,12 +143,13 @@ async function main() {
       null,
       { timeout: 5000 },
     );
+    await page.getByTestId('restore-undo-btn').waitFor({ state: 'visible', timeout: 3000 });
     const durAfterUndo = parseDisplayDuration(await page.getByTestId('duration-display').innerText());
     assert(
       Math.abs(durAfterUndo - durAfter2) < 0.05,
       `Expected duration after undo (${durAfterUndo}s) to match duration after clip 2 (${durAfter2}s)`,
     );
-    console.log(`  ✓ Nur Clip 3 entfernt, Clips 1 & 2 unverändert (${durAfterUndo.toFixed(2)}s)`);
+    console.log(`  ✓ Nur Clip 3 entfernt, Clips 1 & 2 unverändert (${durAfterUndo.toFixed(2)}s, Wiederherstellen-Option sichtbar)`);
 
     // Step 5: Re-record sentence 3
     console.log('Step 5: Dritten Satz erneut aufnehmen...');

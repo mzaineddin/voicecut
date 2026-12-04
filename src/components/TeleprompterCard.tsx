@@ -9,6 +9,7 @@ import {
   Check,
   Type,
   Gauge,
+  ArrowUpToLine,
 } from 'lucide-react';
 import type { Project } from '../types';
 import { estimateSpeakingDuration, formatTimeShort } from '../utils/format';
@@ -124,19 +125,35 @@ export const TeleprompterCard: React.FC<TeleprompterCardProps> = ({
 
         <div className="flex items-center gap-1">
           {!isEditing && project.script.trim().length > 0 && (
-            <button
-              type="button"
-              onClick={() => setManualScrollActive((v) => !v)}
-              aria-label={manualScrollActive ? 'Auto-Scroll pausieren' : 'Auto-Scroll testen'}
-              title={manualScrollActive ? 'Auto-Scroll pausieren' : 'Auto-Scroll starten'}
-              className="flex h-8 w-8 items-center justify-center rounded-lg transition-colors"
-              style={{
-                color: manualScrollActive ? 'var(--accent-red)' : 'var(--text-secondary)',
-                backgroundColor: manualScrollActive ? 'var(--bg-elevated)' : 'transparent',
-              }}
-            >
-              {manualScrollActive ? <Pause size={15} /> : <Play size={15} />}
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  if (scrollContainerRef.current) {
+                    scrollContainerRef.current.scrollTo({ top: 0, behavior: 'smooth' });
+                  }
+                }}
+                aria-label="Text an den Anfang scrollen"
+                title="An den Anfang"
+                className="flex h-8 w-8 items-center justify-center rounded-lg transition-colors"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                <ArrowUpToLine size={15} />
+              </button>
+              <button
+                type="button"
+                onClick={() => setManualScrollActive((v) => !v)}
+                aria-label={manualScrollActive ? 'Auto-Scroll pausieren' : 'Auto-Scroll testen'}
+                title={manualScrollActive ? 'Auto-Scroll pausieren' : 'Auto-Scroll starten'}
+                className="flex h-8 w-8 items-center justify-center rounded-lg transition-colors"
+                style={{
+                  color: manualScrollActive ? 'var(--accent-red)' : 'var(--text-secondary)',
+                  backgroundColor: manualScrollActive ? 'var(--bg-elevated)' : 'transparent',
+                }}
+              >
+                {manualScrollActive ? <Pause size={15} /> : <Play size={15} />}
+              </button>
+            </>
           )}
           <button
             type="button"

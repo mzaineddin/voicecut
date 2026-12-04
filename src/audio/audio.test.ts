@@ -74,7 +74,7 @@ describe('VoiceCut Audio Processor & Exporter', () => {
     const sr = 44100;
     const seg = makeSine(440, 0.5, sr, 0.4);
     const pcm = stitchSegmentsGapless([seg], sr);
-    const blob = encodeMp3Blob(pcm, 192);
+    const blob = await encodeMp3Blob(pcm, 192);
 
     expect(blob.type).toBe('audio/mpeg');
     expect(blob.size).toBeGreaterThan(2000);

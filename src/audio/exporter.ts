@@ -1,5 +1,3 @@
-import { Mp3Encoder } from '@breezystack/lamejs';
-import { Muxer, ArrayBufferTarget } from 'mp4-muxer';
 import type { ExportFormat } from '../types';
 import type { PCMData } from './processor';
 import { sanitizeFilename } from '../utils/format';
@@ -66,8 +64,10 @@ export function encodeWavBlob(pcm: PCMData): Blob {
 
 /**
  * Encodes PCMData into an MP3 Blob (192 kbps) fully client-side using @breezystack/lamejs.
+ * Loaded lazily on demand to keep initial app startup instant on mobile.
  */
-export function encodeMp3Blob(pcm: PCMData, kbps = 192): Blob {
+export async function encodeMp3Blob(pcm: PCMData, kbps = 192): Promise<Blob> {
+  const { Mp3Encoder } = await import('@breezystack/lamejs');
   const numChannels = Math.min(2, pcm.channels.length);
   const encoder = new Mp3Encoder(numChannels, pcm.sampleRate, kbps);
   const chunkSize = 1152;
@@ -116,6 +116,7 @@ export async function encodeM4aBlob(pcm: PCMData, bitrate = 128000): Promise<Blo
     throw new Error('AAC/M4A-Kodierung wird von diesem Browser nicht unterstützt. Bitte nutze WAV oder MP3.');
   }
 
+  const { Muxer, ArrayBufferTarget } = await import('mp4-muxer');
   const target = new ArrayBufferTarget();
   const muxer = new Muxer({
     target,
@@ -200,7 +201,7 @@ export async function exportPCMToFormat(
   }
 
   if (format === 'mp3') {
-    const blob = encodeMp3Blob(pcm);
+    const blob = await encodeMp3Blob(pcm);
     return {
       blob,
       filename: sanitizeFilename(projectName, 'mp3'),
