@@ -21,6 +21,7 @@ import {
   type Project,
 } from '../types';
 import { getAudioContextConstructor } from '../audio/capabilities';
+import { unlockIOSMediaPlayback } from '../utils/device';
 import { mergeClipsToPCM, type PCMData } from '../audio/processor';
 import {
   downloadAudioFile,
@@ -123,6 +124,7 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
     setIsPreviewLoading(true);
 
     try {
+      unlockIOSMediaPlayback();
       const Ctx = getAudioContextConstructor();
       if (!Ctx) throw new Error('Web Audio API wird nicht unterstützt.');
       if (!previewCtxRef.current || previewCtxRef.current.state === 'closed') {

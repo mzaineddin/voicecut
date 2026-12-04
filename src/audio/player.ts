@@ -12,6 +12,7 @@ import {
   normalizeLoudness,
 } from './processor';
 import { applyVoicePreset } from './voiceStudio';
+import { unlockIOSMediaPlayback } from '../utils/device';
 
 export interface PlayerCallbacks {
   /** Called at 60fps via rAF — wire directly to DOM refs for buttery-smooth mobile performance! */
@@ -82,15 +83,35 @@ export class TimelinePlayer {
   }
 
   public async ensureContext(): Promise<AudioContext> {
-    if (!this.audioContext || this.audioContext.state === 'closed') {
-      const Ctx = getAudioContextConstructor();
-      if (!Ctx) {
-        throw new Error('Web Audio API wird von diesem Browser nicht unterstützt.');
+    // Unlock loud iPhone speaker & exit earpiece/silent-switch mode synchronously inside tap gesture
+    unlockIOSMediaPlayback();
+
+    const Ctx = getAudioContextConstructor();
+    if (!Ctx) {
+      throw new Error('Web Audio API wird von diesem Browser nicht unterstützt.');
+    }
+
+    const currentState = this.audioContext?.state as string | undefined;
+    if (!this.audioContext || currentState === 'closed' || currentState === 'interrupted') {
+      if (this.audioContext && currentState !== 'closed') {
+        void this.audioContext.close().catch(() => {});
       }
       this.audioContext = new Ctx();
     }
-    if (this.audioContext.state === 'suspended') {
-      await this.audioContext.resume();
+
+    if (this.audioContext.state !== 'running') {
+      try {
+        await this.audioContext.resume();
+      } catch {
+        // Recreate fresh AudioContext if iOS left the old one stuck after recording
+        try {
+          await this.audioContext.close();
+        } catch {
+          // ignore
+        }
+        this.audioContext = new Ctx();
+        await this.audioContext.resume();
+      }
     }
     return this.audioContext;
   }

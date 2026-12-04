@@ -79,11 +79,14 @@ function createSampleWavBuffer(seconds = 1.2, freq = 330, sampleRate = 22050) {
   return buf;
 }
 
-async function recordClip(page, durationMs, expectedClipCount) {
+async function recordClip(page, durationMs, expectedClipCount, captureLiveShot = false) {
   const recordBtn = page.getByTestId('record-btn');
   await recordBtn.click();
   await page.getByTestId('live-recording-clip').waitFor({ state: 'visible', timeout: 5000 });
   await page.waitForTimeout(durationMs);
+  if (captureLiveShot) {
+    await page.screenshot({ path: path.resolve(process.cwd(), 'e2e', 'voicecut-recording.png') });
+  }
   await recordBtn.click();
   await page.waitForFunction(
     (expected) => {
@@ -159,7 +162,7 @@ async function main() {
       null,
       { timeout: 5000 },
     );
-    await recordClip(page, 1200, 3);
+    await recordClip(page, 1200, 3, true);
     const durAfter3 = parseDisplayDuration(await page.getByTestId('duration-display').innerText());
     assert(durAfter1 > 0.4 && durAfter2 > durAfter1 && durAfter3 > durAfter2, 'Recording durations invalid');
     console.log(`  ✓ 3 Clips aufgenommen & Rückgängig OK (Gesamt: ${durAfter3.toFixed(2)}s)`);

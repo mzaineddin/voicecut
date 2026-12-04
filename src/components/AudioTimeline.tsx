@@ -41,9 +41,31 @@ interface AudioTimelineProps {
 
 const PIXELS_PER_SECOND = 48;
 const MIN_CLIP_WIDTH_PX = 20;
-const WAVE_BAR_STEP = 4; // 4px pitch = 12 crisp bars/sec at 48px/sec
-const WAVE_BAR_WIDTH = 2.2;
+const WAVE_BAR_STEP = 4.5;
+const WAVE_BAR_WIDTH = 2.6;
 const WAVE_HEIGHT_CSS = 58;
+
+function fillRoundedBar(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+): void {
+  const r = Math.min(w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+  ctx.fill();
+}
 
 function getTrimmedPeaks(clip: AudioClip): number[] {
   if (!clip.peaks || clip.peaks.length === 0) {
@@ -333,20 +355,13 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
               ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
               const drawBar = (slotIdx: number, isLeading: boolean) => {
-                const peak = Math.max(0.06, Math.min(1, slots[slotIdx] ?? 0.08));
-                const barH = Math.max(4, peak * (WAVE_HEIGHT_CSS * 0.82));
+                const peak = Math.max(0.1, Math.min(1, slots[slotIdx] ?? 0.12));
+                const barH = Math.max(6, peak * (WAVE_HEIGHT_CSS * 0.86));
                 const x = slotIdx * WAVE_BAR_STEP + (WAVE_BAR_STEP - WAVE_BAR_WIDTH) / 2;
                 const y = (WAVE_HEIGHT_CSS - barH) / 2;
-                // Clear only this single bar's column (incremental O(1) repaint per frame!)
-                ctx.clearRect(slotIdx * WAVE_BAR_STEP, 0, WAVE_BAR_STEP, WAVE_HEIGHT_CSS);
-                ctx.fillStyle = isLeading ? '#ffffff' : 'rgba(255, 255, 255, 0.90)';
-                ctx.beginPath();
-                if (typeof ctx.roundRect === 'function') {
-                  ctx.roundRect(x, y, WAVE_BAR_WIDTH, barH, WAVE_BAR_WIDTH / 2);
-                } else {
-                  ctx.rect(x, y, WAVE_BAR_WIDTH, barH);
-                }
-                ctx.fill();
+                ctx.clearRect(slotIdx * WAVE_BAR_STEP - 0.5, 0, WAVE_BAR_STEP + 1, WAVE_HEIGHT_CSS);
+                ctx.fillStyle = isLeading ? '#ffffff' : 'rgba(255, 255, 255, 0.92)';
+                fillRoundedBar(ctx, x, y, WAVE_BAR_WIDTH, barH);
               };
 
               if (resized || liveLastDrawnSlotRef.current < 0) {

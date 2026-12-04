@@ -1,4 +1,5 @@
 import { detectBestRecordMimeType, getAudioContextConstructor } from './capabilities';
+import { setIOSAudioSession } from '../utils/device';
 
 export interface RecordingResult {
   blob: Blob;
@@ -45,6 +46,7 @@ export class VoiceRecorder {
   private audioContext: AudioContext | null = null;
   private analyser: AnalyserNode | null = null;
   private sourceNode: MediaStreamAudioSourceNode | null = null;
+  private silentGainNode: GainNode | null = null;
   private mediaRecorder: MediaRecorder | null = null;
   private chunks: Blob[] = [];
   private isRecordingFlag = false;
@@ -95,26 +97,26 @@ export class VoiceRecorder {
     }
 
     try {
-      // CRITICAL FOR iPHONE SAFARI (Apple Voice Memos quality!):
-      // echoCancellation: true & autoGainControl: true force iOS into muffled telephony/VoiceChat mode!
-      // Disabling them when Rauschfilter is off captures full-bandwidth 48kHz studio microphone audio.
+      // Apple Voice Memos quality on iOS Safari:
+      // - echoCancellation: false keeps full-bandwidth studio mic (avoids muffled telephony EQ!)
+      // - autoGainControl: true keeps voice naturally loud & clear (like Apple Voice Memos)
+      // - noiseSuppression only enabled when user toggles Rauschfilter ON
       this.stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           sampleRate: { ideal: 48000 },
           sampleSize: { ideal: 16 },
           channelCount: { ideal: 1 },
           echoCancellation: false,
-          autoGainControl: false,
+          autoGainControl: true,
           noiseSuppression,
         },
       });
     } catch (err) {
-      // Fallback to simpler constraints if sampleRate/sampleSize fail on older iOS devices
       if (err instanceof DOMException && err.name === 'OverconstrainedError') {
         this.stream = await navigator.mediaDevices.getUserMedia({
           audio: {
             echoCancellation: false,
-            autoGainControl: false,
+            autoGainControl: true,
             noiseSuppression,
           },
         });
@@ -158,21 +160,32 @@ export class VoiceRecorder {
 
     try {
       this.sourceNode?.disconnect();
+      this.analyser?.disconnect();
+      this.silentGainNode?.disconnect();
     } catch {
       // ignore
     }
 
     this.sourceNode = this.audioContext.createMediaStreamSource(stream);
     this.analyser = this.audioContext.createAnalyser();
-    // Higher resolution FFT + fast smooth response for silky 60/120fps Apple Voice Memos waveform
     this.analyser.fftSize = 512;
     this.analyser.smoothingTimeConstant = 0.25;
+
+    // CRITICAL FOR iOS SAFARI WEBKIT:
+    // Connecting AnalyserNode -> muted GainNode(0) -> destination ensures WebKit's audio render thread
+    // actively pulls live mic samples into AnalyserNode (otherwise getFloatTimeDomainData returns all 0s!).
+    this.silentGainNode = this.audioContext.createGain();
+    this.silentGainNode.gain.value = 0;
+
     this.sourceNode.connect(this.analyser);
+    this.analyser.connect(this.silentGainNode);
+    this.silentGainNode.connect(this.audioContext.destination);
   }
 
   public async start(options?: { noiseSuppression?: boolean }): Promise<void> {
     if (this.isRecordingFlag) return;
 
+    setIOSAudioSession('play-and-record');
     const noiseSuppression = Boolean(options?.noiseSuppression);
     const stream = await this.ensureStream(noiseSuppression);
 
@@ -217,6 +230,10 @@ export class VoiceRecorder {
     recorder.onstop = () => {
       this.stopMeterLoop();
       this.isRecordingFlag = false;
+      // CRITICAL FOR iPHONE SPEAKER VOLUME:
+      // Release mic stream immediately after stopping so iOS exits quiet earpiece PlayAndRecord mode
+      // and plays audio back at full volume through the bottom loudspeaker!
+      this.releaseStream();
       const elapsed = Math.max(0.05, (performance.now() - this.startTimeMs) / 1000);
       const finalMime = recorder.mimeType || this.activeMimeType || 'audio/webm';
       const blob = new Blob(this.chunks, { type: finalMime });
@@ -310,30 +327,31 @@ export class VoiceRecorder {
 
   private startMeterLoop(): void {
     this.stopMeterLoop();
-    const data = this.analyser ? new Float32Array(this.analyser.fftSize) : null;
+    const floatData = this.analyser ? new Float32Array(this.analyser.fftSize) : null;
     const byteData = this.analyser ? new Uint8Array(this.analyser.fftSize) : null;
-    let smoothedLevel = 0.06;
+    const freqData = this.analyser ? new Uint8Array(this.analyser.frequencyBinCount) : null;
+    let smoothedLevel = 0.08;
 
     const tick = () => {
       if (!this.isRecordingFlag) return;
       const now = performance.now();
       const elapsed = Math.max(0, (now - this.startTimeMs) / 1000);
 
-      let rawLevel = 0.04;
+      let rawLevel = 0.05;
       if (this.analyser) {
-        // Prefer Float32 time-domain RMS+Peak for crisp, studio-accurate dynamic range
-        if (data && typeof this.analyser.getFloatTimeDomainData === 'function') {
-          this.analyser.getFloatTimeDomainData(data);
+        let timeLevel = 0;
+        if (floatData && typeof this.analyser.getFloatTimeDomainData === 'function') {
+          this.analyser.getFloatTimeDomainData(floatData);
           let sumSq = 0;
           let peak = 0;
-          for (let i = 0; i < data.length; i++) {
-            const v = Math.abs(data[i]);
+          for (let i = 0; i < floatData.length; i++) {
+            const v = Math.abs(floatData[i]);
             sumSq += v * v;
             if (v > peak) peak = v;
           }
-          const rms = Math.sqrt(sumSq / data.length);
-          const combined = rms * 2.4 + peak * 0.55;
-          rawLevel = Math.min(1, Math.pow(combined, 0.72));
+          const rms = Math.sqrt(sumSq / floatData.length);
+          // Sensitive, natural speech response (normal voice fills 40-90% of waveform height!)
+          timeLevel = Math.min(1, Math.pow(rms * 4.5 + peak * 0.9, 0.6));
         } else if (byteData) {
           this.analyser.getByteTimeDomainData(byteData);
           let peak = 0;
@@ -341,18 +359,33 @@ export class VoiceRecorder {
             const normalized = Math.abs(byteData[i] - 128) / 128;
             if (normalized > peak) peak = normalized;
           }
-          rawLevel = Math.min(1, Math.pow(peak * 1.4, 0.78));
+          timeLevel = Math.min(1, Math.pow(peak * 2.2, 0.65));
         }
+
+        // Frequency-domain voice band (100 Hz - 4 kHz) fallback ensures rich visual energy on iOS Safari
+        let freqLevel = 0;
+        if (freqData) {
+          this.analyser.getByteFrequencyData(freqData);
+          let sum = 0;
+          const endBin = Math.min(freqData.length, 48);
+          for (let i = 1; i < endBin; i++) {
+            sum += freqData[i];
+          }
+          const avg = sum / Math.max(1, endBin - 1) / 255;
+          freqLevel = Math.min(1, Math.pow(avg * 2.1, 0.7));
+        }
+
+        rawLevel = Math.max(0.06, timeLevel, freqLevel);
       }
 
-      // Fast attack, smooth natural decay -> buttery fluid motion without jitter
+      // Fast attack, smooth liquid decay -> Apple Voice Memos buttery motion at 60/120fps
       smoothedLevel =
         rawLevel > smoothedLevel
-          ? smoothedLevel * 0.35 + rawLevel * 0.65
-          : smoothedLevel * 0.78 + rawLevel * 0.22;
+          ? smoothedLevel * 0.28 + rawLevel * 0.72
+          : smoothedLevel * 0.76 + rawLevel * 0.24;
 
       if (now - this.lastPeakPushMs >= 50) {
-        this.livePeaks.push(Math.max(0.06, smoothedLevel));
+        this.livePeaks.push(Math.max(0.08, smoothedLevel));
         this.lastPeakPushMs = now;
       }
 
@@ -379,11 +412,14 @@ export class VoiceRecorder {
     this.stopMeterLoop();
     try {
       this.sourceNode?.disconnect();
+      this.analyser?.disconnect();
+      this.silentGainNode?.disconnect();
     } catch {
       // ignore
     }
     this.sourceNode = null;
     this.analyser = null;
+    this.silentGainNode = null;
 
     if (this.stream) {
       for (const track of this.stream.getTracks()) {
@@ -395,6 +431,12 @@ export class VoiceRecorder {
       }
       this.stream = null;
     }
+
+    // Suspend recorder's AudioContext & switch iOS back to loud loudspeaker playback session
+    if (this.audioContext && this.audioContext.state === 'running') {
+      void this.audioContext.suspend().catch(() => {});
+    }
+    setIOSAudioSession('playback');
   }
 
   public dispose(): void {
