@@ -203,7 +203,8 @@ export function pitchShiftWSOLA(
   // Step 1: Time-stretch by `pitchFactor` using WSOLA
   const winLen = Math.max(512, Math.round(sampleRate * 0.028)); // 28ms frame
   const synHop = Math.floor(winLen / 2); // 50% overlap (14ms)
-  const anaHop = Math.max(64, Math.round(synHop / pitchFactor));
+  // Keep anaHop floating-point to eliminate cumulative drift on long 30-60s recordings
+  const anaHop = Math.max(32, synHop / pitchFactor);
   const searchRadius = Math.max(64, Math.round(sampleRate * 0.008)); // +/- 8ms phase search
 
   const stretchedLen = Math.max(winLen, Math.round(samples.length * pitchFactor));

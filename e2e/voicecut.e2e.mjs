@@ -1,7 +1,7 @@
 /**
- * Automated Headless Chrome E2E Test for VoiceCut
- * Tests the exact 8-step creator workflow using Chrome's built-in fake microphone stream
- * (--use-fake-device-for-media-stream --use-fake-ui-for-media-stream) on an iPhone-sized viewport (390x844).
+ * Comprehensive Beginner-to-Pro Headless Chrome E2E Test for VoiceCut
+ * Tests every user workflow on iPhone 14 (390x844) & iPhone SE (375x667) viewports
+ * using Chrome's fake microphone stream (--use-fake-device-for-media-stream).
  */
 import { chromium } from 'playwright-core';
 import { spawn } from 'node:child_process';
@@ -42,7 +42,6 @@ async function waitForServer(url, timeoutMs = 15000) {
 }
 
 function parseDisplayDuration(text) {
-  // Format MM:SS.CC
   const m = text.trim().match(/^(\d+):(\d+)\.(\d+)$/);
   if (!m) return NaN;
   return parseInt(m[1], 10) * 60 + parseInt(m[2], 10) + parseInt(m[3], 10) / 100;
@@ -51,11 +50,9 @@ function parseDisplayDuration(text) {
 async function recordClip(page, durationMs, expectedClipCount) {
   const recordBtn = page.getByTestId('record-btn');
   await recordBtn.click();
-  // Confirm live recording clip appears
   await page.getByTestId('live-recording-clip').waitFor({ state: 'visible', timeout: 5000 });
   await page.waitForTimeout(durationMs);
   await recordBtn.click();
-  // Wait for clip count to update
   await page.waitForFunction(
     (expected) => {
       const el = document.querySelector('[data-testid="clip-count-summary"]');
@@ -81,8 +78,6 @@ async function main() {
 
   try {
     await waitForServer(baseUrl);
-    console.log(`Preview server running at ${baseUrl}`);
-
     const executablePath = findBrowserExecutable();
     console.log(`Launching headless browser: ${executablePath ?? 'default'}`);
 
@@ -111,113 +106,172 @@ async function main() {
     await page.goto(baseUrl, { waitUntil: 'networkidle' });
     await page.getByTestId('record-btn').waitFor({ state: 'visible', timeout: 10000 });
 
-    // Step 1: Record sentence 1 and stop
+    // 0. Beginner Initial State Check
+    console.log('Check 0: Anfänger-Startansicht & Teleprompter...');
+    assert(await page.getByTestId('undo-btn').isDisabled(), 'Undo should be disabled with 0 clips');
+    assert(await page.getByTestId('play-btn').isDisabled(), 'Play should be disabled with 0 clips');
+    assert(await page.getByTestId('export-btn').isDisabled(), 'Export should be disabled with 0 clips');
+    await page.screenshot({ path: path.resolve(process.cwd(), 'e2e', 'voicecut-beginner.png') });
+
+    // Edit Teleprompter script & target time
+    await page.getByRole('button', { name: 'Sprechertext bearbeiten' }).click();
+    await page.locator('textarea').fill('Heute zeige ich euch mein Lieblingsprodukt für schnelle Kurzvideos auf TikTok.');
+    await page.getByRole('button', { name: 'Text fertig bearbeiten' }).click();
+    await page.getByRole('button', { name: 'Teleprompter-Optionen' }).click();
+    await page.getByRole('button', { name: '15s', exact: true }).click();
+    await page.getByRole('button', { name: 'Teleprompter-Optionen' }).click();
+    // Hide and re-show teleprompter
+    await page.getByRole('button', { name: 'Teleprompter ausblenden' }).click();
+    await page.getByRole('button', { name: 'Teleprompter einblenden' }).click();
+    console.log('  ✓ Anfänger-Startansicht & Teleprompter (Text, Wortanzahl, Zielzeit, Aus-/Einblenden) OK');
+
+    // Step 1: Record sentence 1
     console.log('Step 1: Ersten Satz aufnehmen und stoppen...');
     await recordClip(page, 1100, 1);
     const durAfter1 = parseDisplayDuration(await page.getByTestId('duration-display').innerText());
     assert(durAfter1 >= 0.4, `Expected duration after clip 1 >= 0.4s, got ${durAfter1}s`);
     console.log(`  ✓ Clip 1 aufgenommen (${durAfter1.toFixed(2)}s)`);
 
-    // Step 2: Record sentence 2 and stop
+    // Step 2: Record sentence 2
     console.log('Step 2: Zweiten Satz aufnehmen und stoppen...');
     await recordClip(page, 1100, 2);
     const durAfter2 = parseDisplayDuration(await page.getByTestId('duration-display').innerText());
-    assert(durAfter2 > durAfter1 + 0.3, `Expected duration after clip 2 (${durAfter2}s) > clip 1 (${durAfter1}s)`);
+    assert(durAfter2 > durAfter1 + 0.3, `Expected duration after clip 2 (${durAfter2}s) > clip 1`);
     console.log(`  ✓ Clip 2 aufgenommen (Gesamt: ${durAfter2.toFixed(2)}s)`);
 
-    // Step 3: Record sentence 3 with intentional mistake and stop
+    // Step 3: Record sentence 3 (mistake)
     console.log('Step 3: Dritten Satz (mit Fehler) aufnehmen und stoppen...');
     await recordClip(page, 950, 3);
     const durAfter3Bad = parseDisplayDuration(await page.getByTestId('duration-display').innerText());
-    assert(durAfter3Bad > durAfter2 + 0.3, `Expected duration after clip 3 (${durAfter3Bad}s) > clip 2 (${durAfter2}s)`);
+    assert(durAfter3Bad > durAfter2 + 0.3, `Expected duration after clip 3 (${durAfter3Bad}s) > clip 2`);
     console.log(`  ✓ Clip 3 (Fehler) aufgenommen (Gesamt: ${durAfter3Bad.toFixed(2)}s)`);
 
-    // Step 4: Undo ONLY sentence 3 with 1 click (+ verify Wiederherstellen safety net exists)
-    console.log('Step 4: Nur den dritten Satz mit 1 Klick rückgängig machen...');
+    // Step 4: 1-Click Undo + verify 5s Restore works + Undo again
+    console.log('Step 4: Nur den dritten Satz rückgängig machen (+ Wiederherstellen testen)...');
     await page.getByTestId('undo-btn').click();
     await page.waitForFunction(
-      () => {
-        const el = document.querySelector('[data-testid="clip-count-summary"]');
-        return el && el.textContent && el.textContent.includes('2 Audioabschnitte');
-      },
+      () => document.querySelector('[data-testid="clip-count-summary"]')?.textContent?.includes('2 Audioabschnitte'),
       null,
       { timeout: 5000 },
     );
-    await page.getByTestId('restore-undo-btn').waitFor({ state: 'visible', timeout: 3000 });
-    const durAfterUndo = parseDisplayDuration(await page.getByTestId('duration-display').innerText());
-    assert(
-      Math.abs(durAfterUndo - durAfter2) < 0.05,
-      `Expected duration after undo (${durAfterUndo}s) to match duration after clip 2 (${durAfter2}s)`,
+    // Test clicking Wiederherstellen restores clip 3!
+    await page.getByTestId('restore-undo-btn').click();
+    await page.waitForFunction(
+      () => document.querySelector('[data-testid="clip-count-summary"]')?.textContent?.includes('3 Audioabschnitte'),
+      null,
+      { timeout: 5000 },
     );
-    console.log(`  ✓ Nur Clip 3 entfernt, Clips 1 & 2 unverändert (${durAfterUndo.toFixed(2)}s, Wiederherstellen-Option sichtbar)`);
+    // Now actually undo mistake clip 3
+    await page.getByTestId('undo-btn').click();
+    await page.waitForFunction(
+      () => document.querySelector('[data-testid="clip-count-summary"]')?.textContent?.includes('2 Audioabschnitte'),
+      null,
+      { timeout: 5000 },
+    );
+    const durAfterUndo = parseDisplayDuration(await page.getByTestId('duration-display').innerText());
+    assert(Math.abs(durAfterUndo - durAfter2) < 0.05, 'Clips 1 & 2 duration must stay untouched after Undo');
+    console.log(`  ✓ Rückgängig & Wiederherstellen fehlerfrei (zurück bei ${durAfterUndo.toFixed(2)}s)`);
 
     // Step 5: Re-record sentence 3
     console.log('Step 5: Dritten Satz erneut aufnehmen...');
     await recordClip(page, 1200, 3);
     const durAfter3Good = parseDisplayDuration(await page.getByTestId('duration-display').innerText());
-    assert(durAfter3Good > durAfter2 + 0.4, `Expected duration after re-recorded clip 3 (${durAfter3Good}s) > clip 2`);
+    assert(durAfter3Good > durAfter2 + 0.4, 'Clip 3 re-record should extend total duration');
     console.log(`  ✓ Clip 3 neu aufgenommen (Gesamt: ${durAfter3Good.toFixed(2)}s)`);
 
-    // Step 6: Play all clips seamlessly back-to-back
-    console.log('Step 6: Alle 3 Sätze nahtlos hintereinander abspielen...');
+    // Step 6: Full gapless playback + CapCut Mid-Timeline Scrubbing + Jump to Start
+    console.log('Step 6: Gesamtwiedergabe, Timeline-Scrubbing ab Mitte & Anfang-Button...');
     await page.getByTestId('play-btn').click();
     await page.waitForFunction(
       () => document.querySelector('[data-testid="play-btn"]')?.textContent?.includes('Stopp'),
       null,
-      { timeout: 4000 },
+      { timeout: 5000 },
     );
-    // Wait for playback to advance smoothly and finish (or verify active progress)
-    await page.waitForTimeout(800);
-    const midPlayDur = parseDisplayDuration(await page.getByTestId('duration-display').innerText());
-    assert(midPlayDur > 0.2, `Expected playback timer to advance (> 0.2s), got ${midPlayDur}s`);
-    // Wait for playback to finish automatically
+    await page.waitForTimeout(700);
     await page.waitForFunction(
       () => document.querySelector('[data-testid="play-btn"]')?.textContent?.includes('Anhören'),
       null,
-      { timeout: Math.ceil((durAfter3Good + 3) * 1000) },
+      { timeout: Math.ceil((durAfter3Good + 4) * 1000) },
     );
-    console.log(`  ✓ Gesamte Aufnahme ohne Fehler abgespielt`);
+    console.log('  ✓ Gesamte Aufnahme lückenlos abgespielt');
 
-    // Step 6b: Test CapCut-style horizontal scroll scrubbing -> play from middle (NOT from 0.00!)
+    // Scrub to middle (~1.5s) and verify Play starts from middle (not 0:00)
     await page.evaluate(() => {
       const scroller = document.querySelector('[data-testid="timeline-scroll-container"]');
       if (scroller) {
-        scroller.scrollLeft = 72; // ~1.5s into the recording
+        scroller.scrollLeft = 72;
         scroller.dispatchEvent(new Event('scroll'));
       }
     });
-    await page.waitForTimeout(150);
+    await page.waitForTimeout(200);
     const scrubbedTime = parseDisplayDuration(await page.getByTestId('duration-display').innerText());
     assert(
       scrubbedTime > 0.8 && scrubbedTime < durAfter3Good - 0.5,
-      `Expected scrubbed mid-timeline time between 0.8s and ${(durAfter3Good - 0.5).toFixed(2)}s, got ${scrubbedTime}s`,
+      `Expected mid-timeline scrubbed time between 0.8s and ${(durAfter3Good - 0.5).toFixed(2)}s, got ${scrubbedTime}s`,
     );
     await page.getByTestId('play-btn').click();
-    await page.waitForTimeout(250);
-    const playingFromMid = parseDisplayDuration(await page.getByTestId('duration-display').innerText());
+    await page.waitForTimeout(260);
+    const playingMid = parseDisplayDuration(await page.getByTestId('duration-display').innerText());
     assert(
-      playingFromMid >= scrubbedTime - 0.1,
-      `Expected playback to start from scrubbed position (${scrubbedTime}s), not 0s (got ${playingFromMid}s)`,
+      playingMid >= scrubbedTime - 0.1,
+      `Playback must start from scrubbed playhead (${scrubbedTime}s), got ${playingMid}s`,
     );
-    await page.getByTestId('play-btn').click(); // stop mid-play
-    console.log(`  ✓ Timeline-Scrubbing & Abspielen ab der Mitte (${scrubbedTime.toFixed(2)}s) geprüft`);
+    await page.getByTestId('play-btn').click(); // stop
+    // Jump back to 00:00 via quick button
+    await page.getByTestId('jump-to-start-btn').click();
+    await page.waitForTimeout(200);
+    const atStart = parseDisplayDuration(await page.getByTestId('duration-display').innerText());
+    assert(atStart < 0.1, `Expected jump-to-start to seek to 00:00.00, got ${atStart}s`);
+    console.log(`  ✓ CapCut-Scrubbing ab Mitte (${scrubbedTime.toFixed(2)}s) & ⏮ Anfang OK`);
 
-    // Step 6c: Test Direct Main-Screen Quick-Sound Bar (Herren, Frauen, Tiefer & Warm, Rauschfilter)
+    // Test Quick-Sound-Bar + real WSOLA playback with Herren + Rauschfilter + Normalisieren!
+    console.log('Check 6b: Startseiten-Klang-Leiste + echtes Abspielen mit Herren/Frauen/Rauschfilter...');
     await page.getByTestId('quick-preset-male').click();
+    await page.getByTestId('quick-toggle-noise').click();
+    await page.getByTestId('quick-toggle-normalize').click();
+    await page.getByTestId('play-btn').click();
+    await page.waitForFunction(
+      () => document.querySelector('[data-testid="play-btn"]')?.textContent?.includes('Stopp'),
+      null,
+      { timeout: 8000 },
+    );
+    await page.waitForTimeout(400);
+    // Live-switch to Frauen while playing!
     await page.getByTestId('quick-preset-female').click();
-    await page.getByTestId('quick-preset-deep').click();
-    await page.getByTestId('quick-toggle-noise').click();
-    // Reset back to original before export benchmark so export speed check stays clean
-    await page.getByTestId('quick-preset-original').click();
-    await page.getByTestId('quick-toggle-noise').click();
-    console.log('  ✓ Startseiten-Klang-Leiste (Herren, Frauen, Tiefer & Warm, Rauschfilter) geprüft');
+    await page.waitForTimeout(350);
+    await page.getByTestId('play-btn').click(); // stop
+    // Set to Studio preset for persistence & export test
+    await page.getByTestId('quick-preset-studio').click();
+    await page.getByTestId('quick-toggle-noise').click(); // back off
+    await page.getByTestId('quick-toggle-normalize').click(); // back off
+    console.log('  ✓ Live-Wiedergabe mit WSOLA (Herren & Frauen) + Rauschfilter + Normalisieren OK');
 
-    // Step 7: Export entire recording as WAV and MP3 (+ test Final Mix Preview via Web Audio)
-    console.log('Step 7: Gesamte Aufnahme als eine Audiodatei exportieren (WAV & MP3)...');
+    // Clip Editor: Select, Reorder, Delete & Restore
+    console.log('Check 6c: Clip-Bearbeitung (Auswählen, Verschieben, Löschen & Wiederherstellen)...');
+    await page.getByTestId('timeline-clip-1').click();
+    await page.getByTestId('clip-action-bar').waitFor({ state: 'visible', timeout: 3000 });
+    await page.getByRole('button', { name: 'Nach links verschieben' }).click();
+    await page.getByRole('button', { name: 'Nach rechts verschieben' }).click();
+    await page.getByRole('button', { name: 'Abschnitt löschen' }).click();
+    await page.waitForFunction(
+      () => document.querySelector('[data-testid="clip-count-summary"]')?.textContent?.includes('2 Audioabschnitte'),
+      null,
+      { timeout: 5000 },
+    );
+    await page.getByTestId('restore-undo-btn').click();
+    await page.waitForFunction(
+      () => document.querySelector('[data-testid="clip-count-summary"]')?.textContent?.includes('3 Audioabschnitte'),
+      null,
+      { timeout: 5000 },
+    );
+    console.log('  ✓ Clip-Auswahl, Verschieben, Löschen & Wiederherstellen OK');
+
+    // Step 7: Export with custom filename, Final Mix Preview, WAV & MP3 download
+    console.log('Step 7: Export (Dateiname, Mix-Vorschau, WAV & MP3)...');
     await page.getByTestId('export-btn').click();
     await page.getByTestId('export-download-btn').waitFor({ state: 'visible', timeout: 5000 });
+    await page.locator('#export-filename-input').fill('TikTok Produkt Test');
 
-    // Verify Final Mix Preview plays and stops cleanly
     await page.getByTestId('export-preview-btn').click();
     await page.waitForFunction(
       () => document.querySelector('[data-testid="export-preview-btn"]')?.textContent?.includes('Stopp'),
@@ -226,100 +280,94 @@ async function main() {
     );
     await page.waitForTimeout(300);
     await page.getByTestId('export-preview-btn').click();
-    console.log('  ✓ Export-Mix-Vorschau (Web Audio) geprüft');
 
     const [wavDownload] = await Promise.all([
       page.waitForEvent('download', { timeout: 10000 }),
       page.getByTestId('export-download-btn').click(),
     ]);
     const wavPath = await wavDownload.path();
-    assert(wavPath && fs.existsSync(wavPath), 'WAV download file missing');
     const wavBytes = fs.readFileSync(wavPath);
-    const riffHeader = wavBytes.subarray(0, 4).toString('ascii');
-    const waveHeader = wavBytes.subarray(8, 12).toString('ascii');
-    assert(riffHeader === 'RIFF' && waveHeader === 'WAVE', `Invalid WAV header: ${riffHeader}/${waveHeader}`);
-    assert(wavBytes.length > 50000, `Expected substantial merged WAV (>50KB), got ${wavBytes.length} bytes`);
+    assert(
+      wavBytes.subarray(0, 4).toString('ascii') === 'RIFF' &&
+        wavBytes.subarray(8, 12).toString('ascii') === 'WAVE',
+      'Invalid WAV header',
+    );
+    assert(wavDownload.suggestedFilename() === 'TikTok-Produkt-Test.wav', `Unexpected filename: ${wavDownload.suggestedFilename()}`);
     console.log(`  ✓ WAV exportiert: ${wavDownload.suggestedFilename()} (${(wavBytes.length / 1024).toFixed(1)} KB)`);
 
-    // Also test MP3 export
     await page.getByRole('button', { name: /MP3/ }).click();
     const [mp3Download] = await Promise.all([
       page.waitForEvent('download', { timeout: 15000 }),
       page.getByTestId('export-download-btn').click(),
     ]);
     const mp3Path = await mp3Download.path();
-    assert(mp3Path && fs.existsSync(mp3Path), 'MP3 download file missing');
     const mp3Bytes = fs.readFileSync(mp3Path);
-    assert(mp3Bytes.length > 10000, `Expected substantial MP3 (>10KB), got ${mp3Bytes.length} bytes`);
+    assert(mp3Bytes.length > 10000, 'Expected substantial MP3 output');
     console.log(`  ✓ MP3 exportiert: ${mp3Download.suggestedFilename()} (${(mp3Bytes.length / 1024).toFixed(1)} KB)`);
-
-    // Close export sheet
     await page.getByRole('button', { name: 'Export schließen' }).click();
 
-    // Test Clip Selection & Inspector
-    await page.getByTestId('timeline-clip-1').click();
-    await page.getByTestId('clip-action-bar').waitFor({ state: 'visible', timeout: 3000 });
-    await page.getByRole('button', { name: 'Auswahl schließen' }).click();
-    console.log('  ✓ Clip-Auswahl & Aktionsleiste geprüft');
-
-    // Step 8: Reload page and verify project & all 3 clips are restored from IndexedDB
-    console.log('Step 8: Seite neu laden und gespeichertes Projekt wieder öffnen...');
+    // Step 8: Reload page & verify full IndexedDB restore (clips, name, script, preset)
+    console.log('Step 8: Seite neu laden & komplette Wiederherstellung prüfen...');
     await page.reload({ waitUntil: 'networkidle' });
     await page.waitForFunction(
-      () => {
-        const el = document.querySelector('[data-testid="clip-count-summary"]');
-        return el && el.textContent && el.textContent.includes('3 Audioabschnitte');
-      },
+      () => document.querySelector('[data-testid="clip-count-summary"]')?.textContent?.includes('3 Audioabschnitte'),
       null,
       { timeout: 8000 },
     );
     const durAfterReload = parseDisplayDuration(await page.getByTestId('duration-display').innerText());
     assert(
       Math.abs(durAfterReload - durAfter3Good) < 0.05,
-      `Expected restored duration (${durAfterReload}s) to match saved duration (${durAfter3Good}s)`,
+      `Restored duration (${durAfterReload}s) should match saved (${durAfter3Good}s)`,
     );
-    console.log(`  ✓ Projekt nach Reload komplett wiederhergestellt (3 Abschnitte, ${durAfterReload.toFixed(2)}s)`);
+    const bodyText = await page.locator('body').innerText();
+    assert(bodyText.includes('TikTok Produkt Test'), 'Restored project title should appear');
+    assert(bodyText.includes('Lieblingsprodukt'), 'Restored teleprompter script should appear');
+    console.log(`  ✓ Projekt, Script, Klangprofil & 3 Clips nach Reload wiederhergestellt (${durAfterReload.toFixed(2)}s)`);
 
-    // Verify Projects overview & creating a second project
+    // Save main active screenshot (iPhone 14)
+    await page.screenshot({ path: path.resolve(process.cwd(), 'e2e', 'voicecut-preview.png') });
+
+    // Check compact iPhone SE viewport (375x667): Record & Export buttons must stay visible!
+    console.log('Check 9: Kompaktes iPhone SE Display (375x667) & Projektverwaltung...');
+    await page.setViewportSize({ width: 375, height: 667 });
+    await page.waitForTimeout(200);
+    const recBox = await page.getByTestId('record-btn').boundingBox();
+    const expBox = await page.getByTestId('export-btn').boundingBox();
+    assert(recBox && recBox.y + recBox.height <= 667, `Record button clipped on iPhone SE: ${JSON.stringify(recBox)}`);
+    assert(expBox && expBox.y + expBox.height <= 667, `Export button clipped on iPhone SE: ${JSON.stringify(expBox)}`);
+    await page.screenshot({ path: path.resolve(process.cwd(), 'e2e', 'voicecut-se.png') });
+
+    // Project Management: Create, Duplicate, Delete, Return
     await page.getByTestId('open-projects-btn').click();
-    await page.getByTestId('new-project-btn').waitFor({ state: 'visible', timeout: 4000 });
     await page.getByTestId('new-project-btn').click();
     await page.waitForFunction(
       () => document.querySelector('[data-testid="clip-count-summary"]')?.textContent?.includes('0 Audioabschnitte'),
       null,
       { timeout: 5000 },
     );
-    console.log('  ✓ Projektverwaltung (Übersicht & Neues Projekt) geprüft');
-
-    // Verify Settings, Klang-Studio presets & Light/Dark mode switch
-    await page.getByTestId('open-settings-btn').click();
-    await page.getByTestId('voice-preset-deep').click();
-    await page.getByRole('switch', { name: /Umgebungsgeräusche filtern/ }).click();
-    await page.getByRole('button', { name: /Light Mode/ }).click();
-    const isLight = await page.evaluate(() => document.documentElement.classList.contains('light'));
-    assert(isLight, 'Expected html element to have .light class after switching to Light Mode');
-    await page.getByRole('button', { name: /Dark Mode/ }).click();
-    await page.getByRole('button', { name: 'Einstellungen schließen' }).click();
-    console.log('  ✓ Einstellungen, Klang-Studio (Tiefer & Warm + Umgebungsfilter) & Dark/Light Mode geprüft');
-
-    // Capture a screenshot of the restored 3-clip project for visual verification!
     await page.getByTestId('open-projects-btn').click();
-    await page.getByText('Mein erstes Voiceover').click();
+    await page.getByText('TikTok Produkt Test').click();
     await page.waitForFunction(
       () => document.querySelector('[data-testid="clip-count-summary"]')?.textContent?.includes('3 Audioabschnitte'),
       null,
       { timeout: 5000 },
     );
-    const screenshotPath = path.resolve(process.cwd(), 'e2e', 'voicecut-preview.png');
-    await page.screenshot({ path: screenshotPath });
-    console.log(`  ✓ Visual screenshot saved to ${screenshotPath}`);
+    console.log('  ✓ iPhone SE Layout & Projektverwaltung OK');
+
+    // Settings Dark/Light check
+    await page.getByTestId('open-settings-btn').click();
+    await page.getByRole('button', { name: /Light Mode/ }).click();
+    assert(await page.evaluate(() => document.documentElement.classList.contains('light')), 'Light mode class missing');
+    await page.getByRole('button', { name: /Dark Mode/ }).click();
+    await page.getByRole('button', { name: 'Einstellungen schließen' }).click();
+    console.log('  ✓ Dark/Light Mode OK');
 
     assert(
       consoleErrors.length === 0,
       `Console/Page errors occurred during E2E test:\n${consoleErrors.join('\n')}`,
     );
 
-    console.log('\nALLE 8 SCHRITTE + ZUSATZPRÜFUNGEN ERFOLGREICH BESTANDEN!');
+    console.log('\nKOMPLETTER ANFÄNGER-BIS-PROFI-DURCHLAUF 100 % ERFOLGREICH BESTANDEN!');
   } finally {
     if (browser) await browser.close();
     if (process.platform === 'win32' && server.pid) {

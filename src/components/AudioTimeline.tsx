@@ -61,10 +61,10 @@ export const AudioTimeline: React.FC<AudioTimelineProps> = ({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [containerWidth, setContainerWidth] = useState(360);
 
-  // Prevents programmatic scrollLeft updates from triggering user-scrub onSeek loops
-  const isProgrammaticRef = useRef(false);
-  const userTouchingRef = useRef(false);
+  // Prevents programmatic scrollLeft updates from triggering delayed iOS Safari scroll feedback loops
+  const ignoreScrollUntilRef = useRef(0);
   const lastProgrammaticTargetRef = useRef<number | null>(null);
+  const userTouchingRef = useRef(false);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -176,14 +176,9 @@ export const AudioTimeline: React.FC<AudioTimelineProps> = ({
     const targetScroll = Math.max(0, Math.round(playheadX));
     if (Math.abs(el.scrollLeft - targetScroll) <= 1) return;
 
-    isProgrammaticRef.current = true;
+    ignoreScrollUntilRef.current = performance.now() + 180;
     lastProgrammaticTargetRef.current = targetScroll;
     el.scrollLeft = targetScroll;
-
-    const raf = requestAnimationFrame(() => {
-      isProgrammaticRef.current = false;
-    });
-    return () => cancelAnimationFrame(raf);
   }, [playheadX, isPlaying, isRecording, halfWidth]);
 
   // Live CapCut-style scrubbing: swiping timeline moves clips under the fixed white center playhead
@@ -191,13 +186,13 @@ export const AudioTimeline: React.FC<AudioTimelineProps> = ({
     const el = scrollRef.current;
     if (!el) return;
     if (isRecording || isPlaying) return;
-    if (isProgrammaticRef.current) {
-      if (
-        lastProgrammaticTargetRef.current !== null &&
-        Math.abs(el.scrollLeft - lastProgrammaticTargetRef.current) <= 2
-      ) {
-        return;
-      }
+    if (
+      !userTouchingRef.current &&
+      performance.now() < ignoreScrollUntilRef.current &&
+      lastProgrammaticTargetRef.current !== null &&
+      Math.abs(el.scrollLeft - lastProgrammaticTargetRef.current) <= 3
+    ) {
+      return;
     }
     if (clipLayouts.length === 0) return;
     const clampedX = Math.max(0, Math.min(savedWidthPx, el.scrollLeft));
@@ -222,28 +217,29 @@ export const AudioTimeline: React.FC<AudioTimelineProps> = ({
   }
 
   return (
-    <div ref={containerRef} className="relative w-full select-none">
-      {/* FIXED CENTER WHITE PLAYHEAD LINE (CapCut / TikTok style!) */}
-      {(clips.length > 0 || isRecording) && (
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute top-4 bottom-2 left-1/2 z-20 flex -translate-x-1/2 flex-col items-center"
-        >
-          {/* Small top diamond/pill indicator on the white playhead */}
-          <span
-            className="h-2.5 w-2.5 rounded-full shadow-md"
-            style={{ backgroundColor: 'var(--playhead)' }}
-          />
-          <span
-            className="-mt-0.5 w-[3px] flex-1 rounded-full shadow-md"
-            style={{ backgroundColor: 'var(--playhead)' }}
-          />
-        </div>
-      )}
+    <div ref={containerRef} className="w-full select-none">
+      {/* Timeline Viewport with Fixed Center Playhead (stops cleanly right below clips!) */}
+      <div className="relative w-full">
+        {/* FIXED CENTER WHITE PLAYHEAD LINE (CapCut / TikTok style!) */}
+        {(clips.length > 0 || isRecording) && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute top-4 bottom-2 left-1/2 z-20 flex -translate-x-1/2 flex-col items-center"
+          >
+            <span
+              className="h-2.5 w-2.5 rounded-full shadow-md"
+              style={{ backgroundColor: 'var(--playhead)' }}
+            />
+            <span
+              className="-mt-0.5 w-[3px] flex-1 rounded-full shadow-md"
+              style={{ backgroundColor: 'var(--playhead)' }}
+            />
+          </div>
+        )}
 
-      {/* Horizontally Scrollable Track (clips glide underneath the fixed white playhead) */}
-      <div
-        ref={scrollRef}
+        {/* Horizontally Scrollable Track (clips glide underneath the fixed white playhead) */}
+        <div
+          ref={scrollRef}
         data-testid="timeline-scroll-container"
         onScroll={handleScroll}
         onPointerDown={() => {
@@ -364,7 +360,11 @@ export const AudioTimeline: React.FC<AudioTimelineProps> = ({
                     backgroundColor: 'var(--bg-card)',
                   }}
                 >
-                  Tippe unten auf <strong className="mx-1 text-[var(--text-primary)]">Aufnehmen</strong>, um deinen ersten Satz einzusprechen.
+                  <p className="m-0 leading-relaxed">
+                    Tippe unten auf{' '}
+                    <strong className="font-semibold text-[var(--text-primary)]">Aufnehmen</strong>,
+                    um deinen ersten Satz einzusprechen.
+                  </p>
                 </div>
               )}
 
@@ -467,14 +467,36 @@ export const AudioTimeline: React.FC<AudioTimelineProps> = ({
           <div style={{ width: `${halfWidth}px` }} className="shrink-0" />
         </div>
       </div>
+      </div>
 
-      {/* Tiny subtle swipe hint when clips exist */}
+      {/* Subtle swipe hint + quick jump to 00:00 for beginners */}
       {clips.length > 0 && !isRecording && (
         <div
-          className="text-center text-[10px]"
+          className="mt-0.5 flex items-center justify-center gap-2 text-[10px]"
           style={{ color: 'var(--text-muted)' }}
         >
-          Timeline wischen zum Spulen · Abspielen startet an der weißen Linie
+          <span>Wischen zum Spulen · Start an weißer Linie</span>
+          {playheadTime > 0.4 && (
+            <button
+              type="button"
+              data-testid="jump-to-start-btn"
+              onClick={() => {
+                onSeek(0);
+                if (scrollRef.current) {
+                  ignoreScrollUntilRef.current = performance.now() + 260;
+                  lastProgrammaticTargetRef.current = 0;
+                  scrollRef.current.scrollTo({ left: 0, behavior: 'smooth' });
+                }
+              }}
+              className="rounded-full px-2 py-0.5 text-[10px] font-semibold transition-colors"
+              style={{
+                backgroundColor: 'var(--bg-elevated)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              ⏮ Anfang
+            </button>
+          )}
         </div>
       )}
     </div>

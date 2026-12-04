@@ -4,7 +4,12 @@ import {
   type AudioEnhancementSettings,
 } from '../types';
 import { getAudioContextConstructor } from './capabilities';
-import { applyNoiseReduction, decodeBlobToAudioBuffer, extractTrimmedMono } from './processor';
+import {
+  applyNoiseReduction,
+  decodeBlobToAudioBuffer,
+  extractTrimmedMono,
+  normalizeLoudness,
+} from './processor';
 import { applyVoicePreset } from './voiceStudio';
 
 export interface PlayerCallbacks {
@@ -95,11 +100,12 @@ export class TimelinePlayer {
     const raw = await this.decodeAndCache(clip);
     const preset = settings?.voicePreset ?? 'original';
     const nr = Boolean(settings?.noiseReduction);
-    if (!nr && preset === 'original') {
+    const norm = Boolean(settings?.normalizeLoudness);
+    if (!nr && !norm && preset === 'original') {
       return raw;
     }
 
-    const cacheKey = `${clip.id}::${preset}::${nr ? 'nr1' : 'nr0'}`;
+    const cacheKey = `${clip.id}::${preset}::nr${nr ? 1 : 0}::norm${norm ? 1 : 0}`;
     const cached = this.processedCache.get(cacheKey);
     if (cached) return cached;
 
@@ -110,6 +116,9 @@ export class TimelinePlayer {
     }
     if (preset !== 'original') {
       processed = applyVoicePreset(processed, sampleRate, preset);
+    }
+    if (norm) {
+      processed = normalizeLoudness(processed);
     }
 
     const outBuf = ctx.createBuffer(1, processed.length, sampleRate);

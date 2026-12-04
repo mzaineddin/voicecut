@@ -30,7 +30,14 @@ export const QuickSoundBar: React.FC<QuickSoundBarProps> = ({
       className="w-full"
     >
       <div
-        className="timeline-scroll flex items-center gap-1.5 overflow-x-auto py-1"
+        className="mb-1 flex items-center justify-between px-0.5 text-[10px] font-medium"
+        style={{ color: 'var(--text-muted)' }}
+      >
+        <span>Stimm-Klang & Filter</span>
+        <span>← wischen →</span>
+      </div>
+      <div
+        className="timeline-scroll flex items-center gap-1.5 overflow-x-auto pb-1"
         style={{ WebkitOverflowScrolling: 'touch' }}
       >
         {/* Voice Presets */}

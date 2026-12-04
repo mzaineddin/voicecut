@@ -11,6 +11,7 @@ import {
   AlertTriangle,
   X,
   Sparkles,
+  Loader2,
 } from 'lucide-react';
 import {
   getClipEffectiveDuration,
@@ -88,6 +89,7 @@ export default function App() {
   const [livePeaks, setLivePeaks] = useState<number[]>([]);
 
   const [isPlaying, setIsPlaying] = useState(false);
+  const [isPreparingPlay, setIsPreparingPlay] = useState(false);
   const [playheadTime, setPlayheadTime] = useState(0);
 
   const [showExport, setShowExport] = useState(false);
@@ -521,7 +523,7 @@ export default function App() {
       const nextVal = !project.audioSettings[key];
       const nextSettings = { ...project.audioSettings, [key]: nextVal };
       handleUpdateProject({ audioSettings: nextSettings });
-      if (isPlaying && clips.length > 0 && key === 'noiseReduction') {
+      if (isPlaying && clips.length > 0 && (key === 'noiseReduction' || key === 'normalizeLoudness')) {
         const startAt = playheadTime >= savedTotalDuration - 0.12 ? 0 : playheadTime;
         void playerRef.current?.playTimeline(clips, startAt, nextSettings);
       } else {
@@ -539,7 +541,7 @@ export default function App() {
 
   // Play / Stop entire timeline gaplessly starting from the centered white playhead line!
   const handleTogglePlayAll = useCallback(async () => {
-    if (isRecording || clips.length === 0) return;
+    if (isRecording || isPreparingPlay || clips.length === 0) return;
     setErrorBanner(null);
 
     const player = playerRef.current;
@@ -550,6 +552,7 @@ export default function App() {
       return;
     }
 
+    setIsPreparingPlay(true);
     try {
       // Starts right at the white playhead line (wraps to 0 only when already at the very end)
       const startAt = playheadTime >= savedTotalDuration - 0.12 ? 0 : Math.max(0, playheadTime);
@@ -558,8 +561,10 @@ export default function App() {
       setErrorBanner(
         err instanceof Error ? `Wiedergabe fehlgeschlagen: ${err.message}` : 'Wiedergabe fehlgeschlagen.',
       );
+    } finally {
+      setIsPreparingPlay(false);
     }
-  }, [isRecording, clips, isPlaying, playheadTime, savedTotalDuration, project?.audioSettings]);
+  }, [isRecording, isPreparingPlay, clips, isPlaying, playheadTime, savedTotalDuration, project?.audioSettings]);
 
   // Play only selected clip
   const handlePlaySelectedClip = useCallback(async () => {
@@ -1135,7 +1140,7 @@ export default function App() {
               type="button"
               data-testid="play-btn"
               onClick={() => void handleTogglePlayAll()}
-              disabled={isRecording || isProcessingClip || clips.length === 0}
+              disabled={isRecording || isProcessingClip || isPreparingPlay || clips.length === 0}
               className="flex min-w-[76px] flex-col items-center gap-1.5 rounded-2xl py-2 transition-opacity active:scale-95 disabled:opacity-30"
               style={{ color: 'var(--text-primary)' }}
             >
@@ -1146,10 +1151,16 @@ export default function App() {
                   color: isPlaying ? '#ffffff' : 'var(--text-primary)',
                 }}
               >
-                {isPlaying ? <Square size={18} fill="currentColor" /> : <Play size={20} className="ml-0.5" />}
+                {isPreparingPlay ? (
+                  <Loader2 size={18} className="animate-spin" />
+                ) : isPlaying ? (
+                  <Square size={18} fill="currentColor" />
+                ) : (
+                  <Play size={20} className="ml-0.5" />
+                )}
               </span>
               <span className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-                {isPlaying ? 'Stopp' : 'Anhören'}
+                {isPreparingPlay ? 'Lädt …' : isPlaying ? 'Stopp' : 'Anhören'}
               </span>
             </button>
           </div>

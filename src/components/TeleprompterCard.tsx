@@ -102,28 +102,15 @@ export const TeleprompterCard: React.FC<TeleprompterCardProps> = ({
       }}
     >
       {/* Header */}
-      <div className="flex items-center justify-between px-3.5 pt-2.5 pb-1.5">
-        <div className="flex items-center gap-2">
-          <span
-            className="text-xs font-medium tracking-wide"
-            style={{ color: 'var(--text-secondary)' }}
-          >
-            Sprechertext
-          </span>
-          {words > 0 && (
-            <span
-              className="rounded-full px-2 py-0.5 text-[11px] tabular-nums"
-              style={{
-                backgroundColor: 'var(--bg-elevated)',
-                color: 'var(--text-secondary)',
-              }}
-            >
-              {words} {words === 1 ? 'Wort' : 'Wörter'} · ~{formatTimeShort(estimatedSeconds)}
-            </span>
-          )}
-        </div>
+      <div className="flex items-center justify-between gap-2 px-3.5 pt-2.5 pb-1.5">
+        <span
+          className="shrink-0 text-xs font-medium tracking-wide"
+          style={{ color: 'var(--text-secondary)' }}
+        >
+          Sprechertext
+        </span>
 
-        <div className="flex items-center gap-1">
+        <div className="flex shrink-0 items-center gap-0.5">
           {!isEditing && project.script.trim().length > 0 && (
             <>
               <button
@@ -364,12 +351,14 @@ export const TeleprompterCard: React.FC<TeleprompterCardProps> = ({
 
       {/* Compact Footer matching design preview */}
       <div
-        className="flex items-center justify-between px-3.5 pb-2.5 text-xs"
+        className="flex flex-wrap items-center justify-between gap-1 px-3.5 pb-2.5 text-[11px] tabular-nums"
         style={{ color: 'var(--text-muted)' }}
       >
         <span>
-          Teleprompter
-          {project.targetDuration ? ` · Ziel: ${project.targetDuration} Sekunden` : ''}
+          {words > 0
+            ? `${words} ${words === 1 ? 'Wort' : 'Wörter'} (~${formatTimeShort(estimatedSeconds)})`
+            : 'Teleprompter'}
+          {project.targetDuration ? ` · Ziel: ${project.targetDuration}s` : ''}
         </span>
         {project.teleprompterAutoScroll && (
           <span className="text-[11px]" style={{ color: 'var(--clip-teal-border)' }}>
