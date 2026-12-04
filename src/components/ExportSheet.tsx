@@ -20,15 +20,15 @@ import {
   type ExportFormat,
   type Project,
 } from '../types';
-import { getAudioContextConstructor } from '../audio/capabilities';
-import { unlockIOSMediaPlayback } from '../utils/device';
 import { mergeClipsToPCM, type PCMData } from '../audio/processor';
 import {
   downloadAudioFile,
+  encodeWavBlob,
   exportPCMToFormat,
   shareAudioFile,
   type ExportResult,
 } from '../audio/exporter';
+import { setIOSAudioSession } from '../utils/device';
 import { formatTimeCentis, sanitizeFilename } from '../utils/format';
 
 interface ExportSheetProps {
@@ -65,23 +65,19 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
 
   const cachedPcmRef = useRef<PCMData | null>(null);
   const lastResultRef = useRef<ExportResult | null>(null);
-  const previewCtxRef = useRef<AudioContext | null>(null);
-  const previewSourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const previewAudioRef = useRef<HTMLAudioElement | null>(null);
+  const previewUrlRef = useRef<string | null>(null);
 
   const stopPreview = () => {
-    if (previewSourceRef.current) {
-      previewSourceRef.current.onended = null;
+    if (previewAudioRef.current) {
+      previewAudioRef.current.onended = null;
+      previewAudioRef.current.onerror = null;
       try {
-        previewSourceRef.current.stop();
+        previewAudioRef.current.pause();
+        previewAudioRef.current.currentTime = 0;
       } catch {
         // ignore
       }
-      try {
-        previewSourceRef.current.disconnect();
-      } catch {
-        // ignore
-      }
-      previewSourceRef.current = null;
     }
     setIsPreviewPlaying(false);
   };
@@ -89,10 +85,14 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
   useEffect(() => {
     return () => {
       stopPreview();
-      if (previewCtxRef.current && previewCtxRef.current.state !== 'closed') {
-        void previewCtxRef.current.close().catch(() => {});
+      if (previewAudioRef.current) {
+        previewAudioRef.current.src = '';
+        previewAudioRef.current = null;
       }
-      previewCtxRef.current = null;
+      if (previewUrlRef.current) {
+        URL.revokeObjectURL(previewUrlRef.current);
+        previewUrlRef.current = null;
+      }
     };
   }, []);
 
@@ -124,34 +124,34 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
     setIsPreviewLoading(true);
 
     try {
-      unlockIOSMediaPlayback();
-      const Ctx = getAudioContextConstructor();
-      if (!Ctx) throw new Error('Web Audio API wird nicht unterstützt.');
-      if (!previewCtxRef.current || previewCtxRef.current.state === 'closed') {
-        previewCtxRef.current = new Ctx();
+      setIOSAudioSession('playback');
+      if (!previewAudioRef.current) {
+        const el = new Audio();
+        el.setAttribute('playsinline', 'true');
+        el.src = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+        const p = el.play();
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+        previewAudioRef.current = el;
       }
-      const ctx = previewCtxRef.current;
-      const resumePromise = ctx.state === 'suspended' ? ctx.resume() : Promise.resolve();
 
-      const [pcm] = await Promise.all([getMergedPCM(), resumePromise]);
+      const pcm = await getMergedPCM();
       if (pcm.length === 0) throw new Error('Keine Audiodaten vorhanden.');
 
-      const buffer = ctx.createBuffer(pcm.channels.length, pcm.length, pcm.sampleRate);
-      for (let ch = 0; ch < pcm.channels.length; ch++) {
-        buffer.getChannelData(ch).set(pcm.channels[ch]);
+      if (!previewUrlRef.current) {
+        const wavBlob = encodeWavBlob(pcm);
+        previewUrlRef.current = URL.createObjectURL(wavBlob);
       }
 
-      const source = ctx.createBufferSource();
-      source.buffer = buffer;
-      source.connect(ctx.destination);
-      source.onended = () => {
-        if (previewSourceRef.current === source) {
-          previewSourceRef.current = null;
-          setIsPreviewPlaying(false);
-        }
+      const audio = previewAudioRef.current;
+      audio.src = previewUrlRef.current;
+      audio.volume = 1.0;
+      audio.muted = false;
+      audio.onended = () => setIsPreviewPlaying(false);
+      audio.onerror = () => {
+        setIsPreviewPlaying(false);
+        setError('Vorschau konnte nicht abgespielt werden.');
       };
-      previewSourceRef.current = source;
-      source.start();
+      await audio.play();
       setIsPreviewPlaying(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Vorschau fehlgeschlagen.');

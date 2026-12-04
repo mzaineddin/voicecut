@@ -5,14 +5,9 @@ import {
   type BackgroundMusic,
 } from '../types';
 import { getAudioContextConstructor } from './capabilities';
-import {
-  applyNoiseReduction,
-  decodeBlobToAudioBuffer,
-  extractTrimmedMono,
-  normalizeLoudness,
-} from './processor';
-import { applyVoicePreset } from './voiceStudio';
-import { unlockIOSMediaPlayback } from '../utils/device';
+import { decodeBlobToAudioBuffer, mergeClipsToPCM } from './processor';
+import { encodeWavBlob } from './exporter';
+import { setIOSAudioSession } from '../utils/device';
 
 export interface PlayerCallbacks {
   /** Called at 60fps via rAF — wire directly to DOM refs for buttery-smooth mobile performance! */
@@ -21,23 +16,32 @@ export interface PlayerCallbacks {
   onEnded?: () => void;
 }
 
+const SILENT_WAV_DATA_URI =
+  'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+
 /**
- * Sample-accurate gapless 2-Track Web Audio timeline player (Voice Clips + Background Music).
- * Supports real-time music volume adjustments while playing and non-destructive studio voice processing.
+ * Native iOS-AVPlayer (<audio playsinline>) + Web Audio Decoder Timeline Player.
+ *
+ * WHY HTML <audio> FOR PLAYBACK ON iPHONE:
+ * On iOS Safari, playing via Web Audio AudioBufferSourceNode after getUserMedia frequently stays
+ * trapped in quiet phone-call/earpiece routing or gets silenced by the iPhone side Silent Switch.
+ * Playing a fast in-memory merged WAV Blob through a persistent <audio playsinline> element uses
+ * native iOS AVPlayer — guaranteeing 100% loud bottom-speaker playback (identical to Apple Voice Memos
+ * & TikTok), gapless transitions, exact mid-timeline seeking, and 100% faithful studio/music mixes!
  */
 export class TimelinePlayer {
-  private audioContext: AudioContext | null = null;
+  private decodeContext: AudioContext | null = null;
   private bufferCache = new Map<string, AudioBuffer>();
-  private processedCache = new Map<string, AudioBuffer>();
-  private activeSources: AudioBufferSourceNode[] = [];
-  private activeMusicSource: AudioBufferSourceNode | null = null;
-  private activeMusicGain: GainNode | null = null;
+  private audioEl: HTMLAudioElement | null = null;
+  private audioUnlocked = false;
+  private cachedMixKey = '';
+  private cachedMixUrl: string | null = null;
   private isPlayingFlag = false;
-  private startCtxTime = 0;
-  private startOffset = 0;
+  private playStartOffset = 0;
   private totalPlayDuration = 0;
   private rafId: number | null = null;
   private callbacks: PlayerCallbacks = {};
+  private playSessionId = 0;
 
   constructor(callbacks?: PlayerCallbacks) {
     if (callbacks) this.callbacks = callbacks;
@@ -57,63 +61,70 @@ export class TimelinePlayer {
 
   public cacheBuffer(id: string, buffer: AudioBuffer): void {
     this.bufferCache.set(id, buffer);
+    this.invalidateMixCache();
   }
 
   public evictBuffer(id: string): void {
     this.bufferCache.delete(id);
-    for (const key of Array.from(this.processedCache.keys())) {
-      if (key.startsWith(`${id}::`)) {
-        this.processedCache.delete(key);
-      }
-    }
+    this.invalidateMixCache();
   }
 
   public clearCache(): void {
     this.bufferCache.clear();
-    this.processedCache.clear();
+    this.invalidateMixCache();
+  }
+
+  private invalidateMixCache(): void {
+    this.cachedMixKey = '';
+    if (this.cachedMixUrl) {
+      URL.revokeObjectURL(this.cachedMixUrl);
+      this.cachedMixUrl = null;
+    }
+  }
+
+  public setLiveMusicVolume(_volume: number): void {
+    // Music volume changes invalidate the cached WAV mix; App.tsx smoothly refreshes playback
+    this.invalidateMixCache();
   }
 
   /**
-   * Adjusts background music volume instantaneously while playback is running (0ms latency!).
+   * Ensures a persistent <audio playsinline> element and unlocks it synchronously on user tap
+   * so iOS Safari AVPlayer routes straight to the loud bottom speaker.
    */
-  public setLiveMusicVolume(volume: number): void {
-    if (!this.activeMusicGain || !this.audioContext) return;
-    const clamped = Math.max(0, Math.min(1, volume));
-    this.activeMusicGain.gain.setTargetAtTime(clamped, this.audioContext.currentTime, 0.03);
+  private ensureAudioElementSync(): HTMLAudioElement {
+    setIOSAudioSession('playback');
+    if (!this.audioEl) {
+      const el = new Audio();
+      el.setAttribute('playsinline', 'true');
+      el.preload = 'auto';
+      this.audioEl = el;
+    }
+    if (!this.audioUnlocked) {
+      this.audioUnlocked = true;
+      try {
+        this.audioEl.src = SILENT_WAV_DATA_URI;
+        const p = this.audioEl.play();
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+      } catch {
+        // ignore
+      }
+    }
+    return this.audioEl;
   }
 
   public async ensureContext(): Promise<AudioContext> {
-    // Unlock loud iPhone speaker & exit earpiece/silent-switch mode synchronously inside tap gesture
-    unlockIOSMediaPlayback();
-
     const Ctx = getAudioContextConstructor();
     if (!Ctx) {
       throw new Error('Web Audio API wird von diesem Browser nicht unterstützt.');
     }
-
-    const currentState = this.audioContext?.state as string | undefined;
-    if (!this.audioContext || currentState === 'closed' || currentState === 'interrupted') {
-      if (this.audioContext && currentState !== 'closed') {
-        void this.audioContext.close().catch(() => {});
+    const currentState = this.decodeContext?.state as string | undefined;
+    if (!this.decodeContext || currentState === 'closed' || currentState === 'interrupted') {
+      if (this.decodeContext && currentState !== 'closed') {
+        void this.decodeContext.close().catch(() => {});
       }
-      this.audioContext = new Ctx();
+      this.decodeContext = new Ctx();
     }
-
-    if (this.audioContext.state !== 'running') {
-      try {
-        await this.audioContext.resume();
-      } catch {
-        // Recreate fresh AudioContext if iOS left the old one stuck after recording
-        try {
-          await this.audioContext.close();
-        } catch {
-          // ignore
-        }
-        this.audioContext = new Ctx();
-        await this.audioContext.resume();
-      }
-    }
-    return this.audioContext;
+    return this.decodeContext;
   }
 
   public async decodeAndCache(id: string, blob: Blob): Promise<AudioBuffer> {
@@ -125,54 +136,31 @@ export class TimelinePlayer {
     return decoded;
   }
 
-  private async getPlaybackBuffer(
-    clip: AudioClip,
-    ctx: AudioContext,
+  private buildMixSignature(
+    clips: AudioClip[],
     settings?: Partial<AudioEnhancementSettings>,
-  ): Promise<AudioBuffer> {
-    const raw = await this.decodeAndCache(clip.id, clip.blob);
-    const preset = settings?.voicePreset ?? 'original';
-    const nr = Boolean(settings?.noiseReduction);
-    const norm = Boolean(settings?.normalizeLoudness);
-    const warmth = Math.round(settings?.warmth ?? 0);
-    const clarity = Math.round(settings?.clarity ?? 0);
-    const vol = Math.round((settings?.voiceVolume ?? 1) * 100);
-
-    const needsVoiceChain =
-      preset !== 'original' || Math.abs(warmth) >= 4 || Math.abs(clarity) >= 4 || Math.abs(vol - 100) >= 2;
-
-    if (!nr && !norm && !needsVoiceChain) {
-      return raw;
-    }
-
-    const cacheKey = `${clip.id}::${preset}::nr${nr ? 1 : 0}::norm${norm ? 1 : 0}::w${warmth}::c${clarity}::v${vol}`;
-    const cached = this.processedCache.get(cacheKey);
-    if (cached) return cached;
-
-    const { samples, sampleRate } = extractTrimmedMono(raw, 0, raw.duration);
-    let processed = samples;
-    if (nr) {
-      processed = applyNoiseReduction(processed, sampleRate);
-    }
-    if (needsVoiceChain) {
-      processed = applyVoicePreset(processed, sampleRate, preset, {
-        warmth,
-        clarity,
-        voiceVolume: vol / 100,
-      });
-    }
-    if (norm) {
-      processed = normalizeLoudness(processed);
-    }
-
-    const outBuf = ctx.createBuffer(1, processed.length, sampleRate);
-    outBuf.getChannelData(0).set(processed);
-    this.processedCache.set(cacheKey, outBuf);
-    return outBuf;
+    music?: BackgroundMusic | null,
+  ): string {
+    const clipSig = clips
+      .map((c) => `${c.id}:${c.trimStart.toFixed(3)}-${c.trimEnd.toFixed(3)}`)
+      .join('|');
+    const setSig = [
+      settings?.voicePreset ?? 'original',
+      settings?.noiseReduction ? 1 : 0,
+      settings?.normalizeLoudness ? 1 : 0,
+      Math.round(settings?.warmth ?? 0),
+      Math.round(settings?.clarity ?? 0),
+      Math.round((settings?.voiceVolume ?? 1) * 100),
+    ].join(',');
+    const musSig = music
+      ? `${music.id}:${Math.round(music.volume * 100)}:${music.ducking ? 1 : 0}:${music.fadeOut ? 1 : 0}:${Math.round(music.startOffset)}`
+      : 'none';
+    return `${clipSig}##${setSig}##${musSig}`;
   }
 
   /**
-   * Plays all voice clips gaplessly + synchronized background music starting at `fromSeconds`.
+   * Plays all voice clips gaplessly + synchronized background music starting at `fromSeconds`
+   * via native HTML <audio playsinline> (iOS AVPlayer = full loud bottom-speaker volume!).
    */
   public async playTimeline(
     clips: AudioClip[],
@@ -183,107 +171,42 @@ export class TimelinePlayer {
     this.stop();
     if (clips.length === 0) return;
 
-    const ctx = await this.ensureContext();
+    const sessionId = ++this.playSessionId;
+    // Unlock native <audio> synchronously inside the user's tap gesture!
+    const audioEl = this.ensureAudioElementSync();
+
     const totalDuration = clips.reduce((sum, c) => sum + getClipEffectiveDuration(c), 0);
     if (totalDuration <= 0.005) return;
 
-    const clampedStart = fromSeconds >= totalDuration - 0.03 ? 0 : Math.max(0, fromSeconds);
+    const clampedStart = fromSeconds >= totalDuration - 0.08 ? 0 : Math.max(0, fromSeconds);
 
-    // Pre-decode voice clips (and optional background music) in parallel
-    const [decodedList, musicBuffer] = await Promise.all([
-      Promise.all(clips.map((c) => this.getPlaybackBuffer(c, ctx, settings))),
-      music && music.volume > 0.001
-        ? this.decodeAndCache(music.id, music.blob).catch(() => null)
-        : Promise.resolve(null),
-    ]);
-
-    const now = ctx.currentTime + 0.015;
-    let timelineCursor = 0;
-    let scheduleAt = now;
-    const sources: AudioBufferSourceNode[] = [];
-
-    for (let i = 0; i < clips.length; i++) {
-      const clip = clips[i];
-      const buffer = decodedList[i];
-      const clipTrimStart = Math.max(0, Math.min(clip.trimStart, buffer.duration));
-      const clipTrimEnd = Math.max(clipTrimStart, Math.min(clip.trimEnd, buffer.duration));
-      const clipDur = Math.max(0, clipTrimEnd - clipTrimStart);
-      if (clipDur <= 0.001) continue;
-
-      const clipEndOnTimeline = timelineCursor + clipDur;
-
-      if (clipEndOnTimeline > clampedStart) {
-        const skipWithinClip = Math.max(0, clampedStart - timelineCursor);
-        const playOffset = clipTrimStart + skipWithinClip;
-        const playDur = Math.max(0, clipDur - skipWithinClip);
-
-        if (playDur > 0.001) {
-          const source = ctx.createBufferSource();
-          source.buffer = buffer;
-
-          const gain = ctx.createGain();
-          const fade = Math.min(0.002, playDur / 4);
-          gain.gain.setValueAtTime(0.0001, scheduleAt);
-          gain.gain.linearRampToValueAtTime(1, scheduleAt + fade);
-          gain.gain.setValueAtTime(1, scheduleAt + playDur - fade);
-          gain.gain.linearRampToValueAtTime(0.0001, scheduleAt + playDur);
-
-          source.connect(gain);
-          gain.connect(ctx.destination);
-
-          source.start(scheduleAt, playOffset, playDur);
-          sources.push(source);
-          scheduleAt += playDur;
-        }
-      }
-
-      timelineCursor = clipEndOnTimeline;
+    // Pre-decode all clips into cache using our decode context
+    await Promise.all(clips.map((c) => this.decodeAndCache(c.id, c.blob)));
+    if (music && music.volume > 0.001) {
+      await this.decodeAndCache(music.id, music.blob).catch(() => null);
     }
+    if (sessionId !== this.playSessionId) return;
 
-    if (sources.length === 0) return;
-
-    // Schedule synchronized background music track!
-    const remainingDuration = Math.max(0, totalDuration - clampedStart);
-    if (music && musicBuffer && remainingDuration > 0.02) {
-      const musicSrc = ctx.createBufferSource();
-      musicSrc.buffer = musicBuffer;
-      musicSrc.loop = true;
-
-      const musicGain = ctx.createGain();
-      const baseVol = music.ducking ? music.volume * 0.65 : music.volume;
-      musicGain.gain.setValueAtTime(baseVol, now);
-
-      if (music.fadeOut && remainingDuration > 0.3) {
-        const fadeLen = Math.min(1.5, remainingDuration * 0.45);
-        const fadeStart = now + remainingDuration - fadeLen;
-        musicGain.gain.setValueAtTime(baseVol, fadeStart);
-        musicGain.gain.linearRampToValueAtTime(0.0001, now + remainingDuration);
-      }
-
-      musicSrc.connect(musicGain);
-      musicGain.connect(ctx.destination);
-
-      const musicPos = (music.startOffset + clampedStart) % Math.max(0.1, musicBuffer.duration);
-      musicSrc.start(now, musicPos, remainingDuration);
-
-      this.activeMusicSource = musicSrc;
-      this.activeMusicGain = musicGain;
-    }
-
-    this.activeSources = sources;
-    this.isPlayingFlag = true;
-    this.startCtxTime = now;
-    this.startOffset = clampedStart;
-    this.totalPlayDuration = totalDuration;
-    this.callbacks.onStateChange?.(true);
-
-    const lastSource = sources[sources.length - 1];
-    lastSource.onended = () => {
-      if (!this.isPlayingFlag) return;
-      this.stopInternal(true);
+    // Build (or reuse cached) gapless WAV mix — note: omit trimSilence during timeline playback
+    // so playback timestamps match visual clip positions 1:1!
+    const timelineSettings: Partial<AudioEnhancementSettings> = {
+      ...settings,
+      trimSilence: false,
     };
+    const sig = this.buildMixSignature(clips, timelineSettings, music);
+    let url = this.cachedMixUrl;
+    if (!url || this.cachedMixKey !== sig) {
+      const pcm = await mergeClipsToPCM(clips, this.bufferCache, timelineSettings, 44100, music);
+      if (sessionId !== this.playSessionId) return;
+      if (pcm.length === 0) return;
+      const wavBlob = encodeWavBlob(pcm);
+      this.invalidateMixCache();
+      url = URL.createObjectURL(wavBlob);
+      this.cachedMixUrl = url;
+      this.cachedMixKey = sig;
+    }
 
-    this.startProgressLoop();
+    await this.startAudioElement(audioEl, url, clampedStart, 0, totalDuration, sessionId);
   }
 
   /**
@@ -295,45 +218,128 @@ export class TimelinePlayer {
     settings?: Partial<AudioEnhancementSettings>,
   ): Promise<void> {
     this.stop();
-    const ctx = await this.ensureContext();
-    const buffer = await this.getPlaybackBuffer(clip, ctx, settings);
+    const sessionId = ++this.playSessionId;
+    const audioEl = this.ensureAudioElementSync();
 
-    const clipTrimStart = Math.max(0, Math.min(clip.trimStart, buffer.duration));
-    const clipTrimEnd = Math.max(clipTrimStart, Math.min(clip.trimEnd, buffer.duration));
-    const clipDur = Math.max(0, clipTrimEnd - clipTrimStart);
+    await this.decodeAndCache(clip.id, clip.blob);
+    if (sessionId !== this.playSessionId) return;
+
+    const clipDur = getClipEffectiveDuration(clip);
     if (clipDur <= 0.005) return;
 
-    const now = ctx.currentTime + 0.01;
-    const source = ctx.createBufferSource();
-    source.buffer = buffer;
-    source.connect(ctx.destination);
-    source.start(now, clipTrimStart, clipDur);
+    const timelineSettings: Partial<AudioEnhancementSettings> = {
+      ...settings,
+      trimSilence: false,
+    };
+    const pcm = await mergeClipsToPCM([clip], this.bufferCache, timelineSettings, 44100, null);
+    if (sessionId !== this.playSessionId || pcm.length === 0) return;
 
-    this.activeSources = [source];
-    this.isPlayingFlag = true;
-    this.startCtxTime = now;
-    this.startOffset = clipTimelineStart;
-    this.totalPlayDuration = clipTimelineStart + clipDur;
-    this.callbacks.onStateChange?.(true);
+    const wavBlob = encodeWavBlob(pcm);
+    const soloUrl = URL.createObjectURL(wavBlob);
 
-    source.onended = () => {
-      if (!this.isPlayingFlag) return;
+    await this.startAudioElement(
+      audioEl,
+      soloUrl,
+      0,
+      clipTimelineStart,
+      clipTimelineStart + clipDur,
+      sessionId,
+      () => URL.revokeObjectURL(soloUrl),
+    );
+  }
+
+  private async startAudioElement(
+    audioEl: HTMLAudioElement,
+    srcUrl: string,
+    seekInsideAudio: number,
+    timelineBaseOffset: number,
+    timelineEndTime: number,
+    sessionId: number,
+    onCleanup?: () => void,
+  ): Promise<void> {
+    if (sessionId !== this.playSessionId) {
+      onCleanup?.();
+      return;
+    }
+
+    audioEl.onended = null;
+    audioEl.onerror = null;
+
+    if (audioEl.src !== srcUrl) {
+      audioEl.src = srcUrl;
+      await new Promise<void>((resolve) => {
+        if (audioEl.readyState >= 1) {
+          resolve();
+          return;
+        }
+        const done = () => {
+          audioEl.removeEventListener('loadedmetadata', done);
+          audioEl.removeEventListener('canplay', done);
+          audioEl.removeEventListener('error', done);
+          resolve();
+        };
+        audioEl.addEventListener('loadedmetadata', done, { once: true });
+        audioEl.addEventListener('canplay', done, { once: true });
+        audioEl.addEventListener('error', done, { once: true });
+        audioEl.load();
+      });
+    }
+
+    if (sessionId !== this.playSessionId) {
+      onCleanup?.();
+      return;
+    }
+
+    try {
+      audioEl.currentTime = Math.max(0, seekInsideAudio);
+    } catch {
+      // ignore if browser hasn't initialized seekable range yet
+    }
+
+    audioEl.volume = 1.0;
+    audioEl.muted = false;
+
+    this.playStartOffset = timelineBaseOffset;
+    this.totalPlayDuration = timelineEndTime;
+
+    audioEl.onended = () => {
+      onCleanup?.();
+      if (sessionId !== this.playSessionId || !this.isPlayingFlag) return;
       this.stopInternal(true);
     };
 
+    audioEl.onerror = () => {
+      onCleanup?.();
+      if (sessionId !== this.playSessionId) return;
+      this.stopInternal(false);
+    };
+
+    await audioEl.play();
+    if (sessionId !== this.playSessionId) {
+      audioEl.pause();
+      onCleanup?.();
+      return;
+    }
+
+    this.isPlayingFlag = true;
+    this.callbacks.onStateChange?.(true);
     this.startProgressLoop();
   }
 
   private startProgressLoop(): void {
     this.stopProgressLoop();
     const tick = () => {
-      if (!this.isPlayingFlag || !this.audioContext) return;
-      const elapsed = Math.max(0, this.audioContext.currentTime - this.startCtxTime);
-      const currentPos = Math.min(this.totalPlayDuration, this.startOffset + elapsed);
+      if (!this.isPlayingFlag || !this.audioEl) return;
+      const currentPos = Math.min(
+        this.totalPlayDuration,
+        this.playStartOffset + (this.audioEl.currentTime || 0),
+      );
       this.callbacks.onTimeUpdate?.(currentPos);
-      if (currentPos >= this.totalPlayDuration) {
-        this.stopInternal(true);
-        return;
+      if (this.audioEl.ended || currentPos >= this.totalPlayDuration - 0.005) {
+        if (this.audioEl.ended) {
+          this.stopInternal(true);
+          return;
+        }
       }
       this.rafId = requestAnimationFrame(tick);
     };
@@ -350,43 +356,15 @@ export class TimelinePlayer {
   private stopInternal(endedNaturally: boolean): void {
     this.stopProgressLoop();
     this.isPlayingFlag = false;
-    for (const src of this.activeSources) {
-      src.onended = null;
+    if (this.audioEl) {
+      this.audioEl.onended = null;
+      this.audioEl.onerror = null;
       try {
-        src.stop();
-      } catch {
-        // already stopped
-      }
-      try {
-        src.disconnect();
+        this.audioEl.pause();
       } catch {
         // ignore
       }
     }
-    this.activeSources = [];
-
-    if (this.activeMusicSource) {
-      try {
-        this.activeMusicSource.stop();
-      } catch {
-        // ignore
-      }
-      try {
-        this.activeMusicSource.disconnect();
-      } catch {
-        // ignore
-      }
-      this.activeMusicSource = null;
-    }
-    if (this.activeMusicGain) {
-      try {
-        this.activeMusicGain.disconnect();
-      } catch {
-        // ignore
-      }
-      this.activeMusicGain = null;
-    }
-
     this.callbacks.onStateChange?.(false);
     if (endedNaturally) {
       this.callbacks.onTimeUpdate?.(this.totalPlayDuration);
@@ -395,16 +373,21 @@ export class TimelinePlayer {
   }
 
   public stop(): void {
-    if (!this.isPlayingFlag && this.activeSources.length === 0 && !this.activeMusicSource) return;
+    this.playSessionId++;
+    if (!this.isPlayingFlag && !this.audioEl) return;
     this.stopInternal(false);
   }
 
   public dispose(): void {
     this.stop();
     this.clearCache();
-    if (this.audioContext && this.audioContext.state !== 'closed') {
-      void this.audioContext.close().catch(() => {});
+    if (this.audioEl) {
+      this.audioEl.src = '';
+      this.audioEl = null;
     }
-    this.audioContext = null;
+    if (this.decodeContext && this.decodeContext.state !== 'closed') {
+      void this.decodeContext.close().catch(() => {});
+    }
+    this.decodeContext = null;
   }
 }

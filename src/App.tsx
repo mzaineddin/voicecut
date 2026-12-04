@@ -526,10 +526,8 @@ export default function App() {
       setMusic((prev) => {
         if (!prev) return prev;
         const next: BackgroundMusic = { ...prev, ...patch };
-        if (patch.volume !== undefined && Object.keys(patch).length === 1) {
-          const liveGain = next.ducking ? next.volume * 0.65 : next.volume;
-          playerRef.current?.setLiveMusicVolume(liveGain);
-        } else if (playerRef.current?.isPlaying && clipsRef.current.length > 0) {
+        playerRef.current?.setLiveMusicVolume(next.volume);
+        if (playerRef.current?.isPlaying && clipsRef.current.length > 0) {
           if (liveReplayTimerRef.current !== null) window.clearTimeout(liveReplayTimerRef.current);
           liveReplayTimerRef.current = window.setTimeout(() => {
             const startAt =

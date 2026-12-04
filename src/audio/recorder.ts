@@ -97,17 +97,16 @@ export class VoiceRecorder {
     }
 
     try {
-      // Apple Voice Memos quality on iOS Safari:
-      // - echoCancellation: false keeps full-bandwidth studio mic (avoids muffled telephony EQ!)
-      // - autoGainControl: true keeps voice naturally loud & clear (like Apple Voice Memos)
-      // - noiseSuppression only enabled when user toggles Rauschfilter ON
+      // Disable ALL WebRTC voice-call DSP (echoCancellation & autoGainControl) so iOS does NOT
+      // force AVAudioSessionModeVoiceChat (muffled phone-call/Anruf earpiece mode)!
+      // Clean transparent linear preamp lift during decoding/playback ensures full Apple Voice Memos volume.
       this.stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           sampleRate: { ideal: 48000 },
           sampleSize: { ideal: 16 },
           channelCount: { ideal: 1 },
           echoCancellation: false,
-          autoGainControl: true,
+          autoGainControl: false,
           noiseSuppression,
         },
       });
@@ -116,7 +115,7 @@ export class VoiceRecorder {
         this.stream = await navigator.mediaDevices.getUserMedia({
           audio: {
             echoCancellation: false,
-            autoGainControl: true,
+            autoGainControl: false,
             noiseSuppression,
           },
         });
@@ -185,7 +184,7 @@ export class VoiceRecorder {
   public async start(options?: { noiseSuppression?: boolean }): Promise<void> {
     if (this.isRecordingFlag) return;
 
-    setIOSAudioSession('play-and-record');
+    // Do NOT force navigator.audioSession.type = 'play-and-record' (triggers iOS Call/Anruf earpiece!)
     const noiseSuppression = Boolean(options?.noiseSuppression);
     const stream = await this.ensureStream(noiseSuppression);
 
@@ -432,9 +431,14 @@ export class VoiceRecorder {
       this.stream = null;
     }
 
-    // Suspend recorder's AudioContext & switch iOS back to loud loudspeaker playback session
-    if (this.audioContext && this.audioContext.state === 'running') {
-      void this.audioContext.suspend().catch(() => {});
+    // Fully CLOSE recorder's AudioContext (not just suspend!) so iOS immediately exits
+    // microphone/call hardware routing and restores 100% loud bottom-speaker media playback!
+    if (this.audioContext) {
+      const ctxToClose = this.audioContext;
+      this.audioContext = null;
+      if (ctxToClose.state !== 'closed') {
+        void ctxToClose.close().catch(() => {});
+      }
     }
     setIOSAudioSession('playback');
   }

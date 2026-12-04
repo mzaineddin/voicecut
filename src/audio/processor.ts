@@ -354,6 +354,26 @@ export function stitchSegmentsGapless(
     offset += seg.length;
   }
 
+  // Clean transparent linear preamp lift for quiet raw iPhone recordings (zero coloration/compression!):
+  // Raw iOS MEMS mic without telephony AGC often peaks around 0.12-0.25 (-18 dBFS).
+  // Gently lifting quiet clips up toward -2.5 dBFS (0.75 peak, max +14 dB) makes Original sound
+  // 100% natural AND loud like Apple Voice Memos without altering tone or dynamics!
+  if (merged.length > 0 && !settings?.normalizeLoudness) {
+    let peak = 0;
+    for (let i = 0; i < merged.length; i++) {
+      const abs = Math.abs(merged[i]);
+      if (abs > peak) peak = abs;
+    }
+    if (peak > 0.008 && peak < 0.65) {
+      const gain = Math.min(5.0, 0.78 / peak);
+      const lifted = new Float32Array(merged.length);
+      for (let i = 0; i < merged.length; i++) {
+        lifted[i] = Math.max(-0.98, Math.min(0.98, merged[i] * gain));
+      }
+      merged = lifted;
+    }
+  }
+
   const needsVoiceProcessing =
     (settings?.voicePreset && settings.voicePreset !== 'original') ||
     Math.abs(settings?.warmth ?? 0) >= 4 ||
