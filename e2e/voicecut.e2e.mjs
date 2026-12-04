@@ -178,10 +178,21 @@ async function main() {
     );
     console.log(`  ✓ Gesamte Aufnahme ohne Fehler abgespielt`);
 
-    // Step 7: Export entire recording as WAV and MP3
+    // Step 7: Export entire recording as WAV and MP3 (+ test Final Mix Preview via Web Audio)
     console.log('Step 7: Gesamte Aufnahme als eine Audiodatei exportieren (WAV & MP3)...');
     await page.getByTestId('export-btn').click();
     await page.getByTestId('export-download-btn').waitFor({ state: 'visible', timeout: 5000 });
+
+    // Verify Final Mix Preview plays and stops cleanly
+    await page.getByTestId('export-preview-btn').click();
+    await page.waitForFunction(
+      () => document.querySelector('[data-testid="export-preview-btn"]')?.textContent?.includes('Stopp'),
+      null,
+      { timeout: 5000 },
+    );
+    await page.waitForTimeout(300);
+    await page.getByTestId('export-preview-btn').click();
+    console.log('  ✓ Export-Mix-Vorschau (Web Audio) geprüft');
 
     const [wavDownload] = await Promise.all([
       page.waitForEvent('download', { timeout: 10000 }),

@@ -11,15 +11,15 @@ import {
   Square,
 } from 'lucide-react';
 import type { AudioClip, BrowserCapabilities, ExportFormat, Project } from '../types';
+import { getAudioContextConstructor } from '../audio/capabilities';
 import { mergeClipsToPCM, type PCMData } from '../audio/processor';
 import {
   downloadAudioFile,
-  encodeWavBlob,
   exportPCMToFormat,
   shareAudioFile,
   type ExportResult,
 } from '../audio/exporter';
-import { formatTimeCentis } from '../utils/format';
+import { formatTimeCentis, sanitizeFilename } from '../utils/format';
 
 interface ExportSheetProps {
   project: Project;
@@ -27,6 +27,7 @@ interface ExportSheetProps {
   totalDuration: number;
   bufferCache: Map<string, AudioBuffer>;
   capabilities: BrowserCapabilities;
+  onRenameProject: (newName: string) => void;
   onClose: () => void;
 }
 
@@ -36,31 +37,49 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
   totalDuration,
   bufferCache,
   capabilities,
+  onRenameProject,
   onClose,
 }) => {
   const [format, setFormat] = useState<ExportFormat>('wav');
+  const [exportTitle, setExportTitle] = useState(project.name);
   const [isExporting, setIsExporting] = useState(false);
   const [isPreviewLoading, setIsPreviewLoading] = useState(false);
   const [isPreviewPlaying, setIsPreviewPlaying] = useState(false);
   const [previewDuration, setPreviewDuration] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [readyToShareRetry, setReadyToShareRetry] = useState(false);
 
   const cachedPcmRef = useRef<PCMData | null>(null);
   const lastResultRef = useRef<ExportResult | null>(null);
-  const previewAudioRef = useRef<HTMLAudioElement | null>(null);
-  const previewUrlRef = useRef<string | null>(null);
+  const previewCtxRef = useRef<AudioContext | null>(null);
+  const previewSourceRef = useRef<AudioBufferSourceNode | null>(null);
+
+  const stopPreview = () => {
+    if (previewSourceRef.current) {
+      previewSourceRef.current.onended = null;
+      try {
+        previewSourceRef.current.stop();
+      } catch {
+        // already stopped
+      }
+      try {
+        previewSourceRef.current.disconnect();
+      } catch {
+        // ignore
+      }
+      previewSourceRef.current = null;
+    }
+    setIsPreviewPlaying(false);
+  };
 
   useEffect(() => {
     return () => {
-      if (previewAudioRef.current) {
-        previewAudioRef.current.pause();
-        previewAudioRef.current = null;
+      stopPreview();
+      if (previewCtxRef.current && previewCtxRef.current.state !== 'closed') {
+        void previewCtxRef.current.close().catch(() => {});
       }
-      if (previewUrlRef.current) {
-        URL.revokeObjectURL(previewUrlRef.current);
-        previewUrlRef.current = null;
-      }
+      previewCtxRef.current = null;
     };
   }, []);
 
@@ -77,14 +96,10 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
     return pcm;
   };
 
-  const stopPreview = () => {
-    if (previewAudioRef.current) {
-      previewAudioRef.current.pause();
-      previewAudioRef.current.currentTime = 0;
-    }
-    setIsPreviewPlaying(false);
-  };
-
+  /**
+   * Plays the exact merged & processed PCM via Web Audio API.
+   * Unlocks AudioContext synchronously on tap so iOS Safari never blocks playback after async mixing.
+   */
   const handleTogglePreview = async () => {
     if (isPreviewPlaying) {
       stopPreview();
@@ -92,23 +107,38 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
     }
     setError(null);
     setIsPreviewLoading(true);
+
     try {
-      if (!previewUrlRef.current) {
-        const pcm = await getMergedPCM();
-        const wavBlob = encodeWavBlob(pcm);
-        previewUrlRef.current = URL.createObjectURL(wavBlob);
+      const Ctx = getAudioContextConstructor();
+      if (!Ctx) throw new Error('Web Audio API wird nicht unterstützt.');
+      if (!previewCtxRef.current || previewCtxRef.current.state === 'closed') {
+        previewCtxRef.current = new Ctx();
       }
-      if (!previewAudioRef.current) {
-        const audio = new Audio(previewUrlRef.current);
-        audio.onended = () => setIsPreviewPlaying(false);
-        audio.onerror = () => {
+      const ctx = previewCtxRef.current;
+      // Resume synchronously inside user tap gesture for iOS Safari
+      const resumePromise = ctx.state === 'suspended' ? ctx.resume() : Promise.resolve();
+
+      const [pcm] = await Promise.all([getMergedPCM(), resumePromise]);
+      if (pcm.length === 0) {
+        throw new Error('Keine Audiodaten vorhanden.');
+      }
+
+      const buffer = ctx.createBuffer(pcm.channels.length, pcm.length, pcm.sampleRate);
+      for (let ch = 0; ch < pcm.channels.length; ch++) {
+        buffer.getChannelData(ch).set(pcm.channels[ch]);
+      }
+
+      const source = ctx.createBufferSource();
+      source.buffer = buffer;
+      source.connect(ctx.destination);
+      source.onended = () => {
+        if (previewSourceRef.current === source) {
+          previewSourceRef.current = null;
           setIsPreviewPlaying(false);
-          setError('Vorschau konnte nicht abgespielt werden.');
-        };
-        previewAudioRef.current = audio;
-      }
-      previewAudioRef.current.currentTime = 0;
-      await previewAudioRef.current.play();
+        }
+      };
+      previewSourceRef.current = source;
+      source.start();
       setIsPreviewPlaying(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Vorschau fehlgeschlagen.');
@@ -117,12 +147,22 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
     }
   };
 
+  const effectiveName = exportTitle.trim() || project.name;
+  const targetFilename = sanitizeFilename(effectiveName, format);
+
   const buildExport = async (): Promise<ExportResult> => {
-    if (lastResultRef.current && lastResultRef.current.format === format) {
+    if (
+      lastResultRef.current &&
+      lastResultRef.current.format === format &&
+      lastResultRef.current.filename === targetFilename
+    ) {
       return lastResultRef.current;
     }
+    if (effectiveName !== project.name) {
+      onRenameProject(effectiveName);
+    }
     const pcm = await getMergedPCM();
-    const res = await exportPCMToFormat(pcm, project.name, format);
+    const res = await exportPCMToFormat(pcm, effectiveName, format);
     lastResultRef.current = res;
     return res;
   };
@@ -131,6 +171,7 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
     stopPreview();
     setError(null);
     setStatusMessage(null);
+    setReadyToShareRetry(false);
     setIsExporting(true);
     try {
       const result = await buildExport();
@@ -139,10 +180,21 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
         setStatusMessage(`„${result.filename}“ erfolgreich geteilt.`);
       } else if (outcome === 'unsupported') {
         downloadAudioFile(result);
-        setStatusMessage(`Teilen nicht unterstützt – „${result.filename}“ wurde direkt heruntergeladen.`);
+        setStatusMessage(
+          `Teilen nicht unterstützt – „${result.filename}“ wurde direkt heruntergeladen.`,
+        );
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Export fehlgeschlagen.');
+      // On iOS Safari, navigator.share can expire if slow MP3 encoding ran on first tap.
+      // Because result is now cached, a single second tap opens the Share Sheet instantaneously!
+      if (err instanceof DOMException && err.name === 'NotAllowedError' && lastResultRef.current) {
+        setReadyToShareRetry(true);
+        setStatusMessage(
+          'Datei ist fertig kodiert – tippe jetzt noch einmal auf „Teilen / In Dateien sichern“.',
+        );
+      } else {
+        setError(err instanceof Error ? err.message : 'Export fehlgeschlagen.');
+      }
     } finally {
       setIsExporting(false);
     }
@@ -152,6 +204,7 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
     stopPreview();
     setError(null);
     setStatusMessage(null);
+    setReadyToShareRetry(false);
     setIsExporting(true);
     try {
       const result = await buildExport();
@@ -207,7 +260,7 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
         role="dialog"
         aria-modal="true"
         aria-label="Audio exportieren"
-        className="animate-sheet-up safe-bottom w-full max-w-md rounded-t-3xl border-t p-5 sm:rounded-3xl sm:border"
+        className="animate-sheet-up safe-bottom max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-t-3xl border-t p-5 sm:rounded-3xl sm:border"
         style={{
           backgroundColor: 'var(--bg-card)',
           borderColor: 'var(--border-subtle)',
@@ -233,7 +286,46 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
           </button>
         </div>
 
-        {/* Active enhancements summary + Final Mix Preview button */}
+        {/* Editable Filename / Project Name */}
+        <div className="mb-3">
+          <label
+            htmlFor="export-filename-input"
+            className="mb-1 block text-[11px] font-medium"
+            style={{ color: 'var(--text-secondary)' }}
+          >
+            Dateiname
+          </label>
+          <div className="flex items-center gap-2">
+            <input
+              id="export-filename-input"
+              type="text"
+              value={exportTitle}
+              disabled={isExporting}
+              onChange={(e) => {
+                setExportTitle(e.target.value);
+                setReadyToShareRetry(false);
+              }}
+              placeholder="VoiceCut-Aufnahme"
+              className="h-10 flex-1 rounded-xl border px-3 text-sm outline-none"
+              style={{
+                backgroundColor: 'var(--bg-elevated)',
+                borderColor: 'var(--border-subtle)',
+                color: 'var(--text-primary)',
+              }}
+            />
+            <span
+              className="rounded-xl px-2.5 py-2 text-xs font-semibold uppercase"
+              style={{
+                backgroundColor: 'var(--bg-elevated)',
+                color: 'var(--text-muted)',
+              }}
+            >
+              .{format}
+            </span>
+          </div>
+        </div>
+
+        {/* Final Mix Preview button */}
         <div
           className="mb-3 flex items-center justify-between gap-2 rounded-2xl border px-3 py-2.5"
           style={{
@@ -288,6 +380,7 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
                   setFormat(opt.id);
                   setError(null);
                   setStatusMessage(null);
+                  setReadyToShareRetry(false);
                 }}
                 className="flex w-full items-start justify-between rounded-2xl border p-3 text-left transition-all disabled:opacity-45"
                 style={{
@@ -363,12 +456,14 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
               onClick={() => void handleShare()}
               className="flex h-12 w-full items-center justify-center gap-2 rounded-2xl text-sm font-semibold transition-opacity disabled:opacity-50"
               style={{
-                backgroundColor: 'var(--cta-bg)',
-                color: 'var(--cta-text)',
+                backgroundColor: readyToShareRetry ? 'var(--accent-red)' : 'var(--cta-bg)',
+                color: readyToShareRetry ? '#ffffff' : 'var(--cta-text)',
               }}
             >
               {isExporting ? <Loader2 size={18} className="animate-spin" /> : <Share2 size={18} />}
-              <span>Teilen / In Dateien sichern</span>
+              <span>
+                {readyToShareRetry ? 'Jetzt teilen (Datei bereit)' : 'Teilen / In Dateien sichern'}
+              </span>
             </button>
           )}
 

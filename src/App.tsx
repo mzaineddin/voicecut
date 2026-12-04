@@ -111,9 +111,9 @@ export default function App() {
   const playerRef = useRef<TimelinePlayer | null>(null);
   const wakeLockRef = useRef<ScreenWakeLock | null>(null);
   const toastTimerRef = useRef<number | null>(null);
-  const holdTimerRef = useRef<number | null>(null);
-  const isHoldRecordingRef = useRef(false);
-  const skipNextRecordClickRef = useRef(false);
+  const pressStartMsRef = useRef<number | null>(null);
+  const pressStartedRecordingRef = useRef(false);
+  const lastPointerDownAtRef = useRef(0);
   const projectRef = useRef<Project | null>(null);
   const clipsRef = useRef<AudioClip[]>([]);
   const replacingClipIdRef = useRef<string | null>(null);
@@ -310,7 +310,6 @@ export default function App() {
 
     return () => {
       active = false;
-      if (holdTimerRef.current !== null) window.clearTimeout(holdTimerRef.current);
       void wakeLockRef.current?.release();
       recorder.dispose();
       player.dispose();
@@ -394,41 +393,47 @@ export default function App() {
     }
   }, [isProcessingClip, project, isRecording, finalizeRecordingResult, replacingClipId]);
 
-  // Hybrid Tap-OR-Hold support (quick tap = toggle, press & hold >= 450ms = release to stop)
+  // Hybrid Tap-OR-Hold support (100% inside direct iOS Safari user gesture!):
+  // - Pressing down starts (or stops) immediately with 0ms lag.
+  // - Quick tap (< 450ms) stays recording until the next tap.
+  // - Press & hold (>= 450ms) stops automatically as soon as you lift your thumb.
   const handleRecordPointerDown = useCallback(() => {
-    if (isRecording || isProcessingClip || !project) return;
-    isHoldRecordingRef.current = false;
-    if (holdTimerRef.current !== null) {
-      window.clearTimeout(holdTimerRef.current);
+    if (isProcessingClip || !project) return;
+    lastPointerDownAtRef.current = performance.now();
+
+    if (isRecording) {
+      pressStartMsRef.current = null;
+      pressStartedRecordingRef.current = false;
+      void handleToggleRecord();
+      return;
     }
-    holdTimerRef.current = window.setTimeout(() => {
-      holdTimerRef.current = null;
-      if (!recorderRef.current?.isRecording) {
-        isHoldRecordingRef.current = true;
-        skipNextRecordClickRef.current = true;
-        void handleToggleRecord();
-      }
-    }, 450);
+
+    pressStartMsRef.current = performance.now();
+    pressStartedRecordingRef.current = true;
+    void handleToggleRecord();
   }, [isRecording, isProcessingClip, project, handleToggleRecord]);
 
   const handleRecordPointerUp = useCallback(() => {
-    if (holdTimerRef.current !== null) {
-      window.clearTimeout(holdTimerRef.current);
-      holdTimerRef.current = null;
-    }
-    if (isHoldRecordingRef.current) {
-      isHoldRecordingRef.current = false;
-      if (recorderRef.current?.isRecording) {
-        void handleToggleRecord();
-      }
+    if (!pressStartedRecordingRef.current || pressStartMsRef.current === null) return;
+    const heldMs = performance.now() - pressStartMsRef.current;
+    pressStartMsRef.current = null;
+    pressStartedRecordingRef.current = false;
+
+    if (heldMs >= 450 && recorderRef.current?.isRecording) {
+      void handleToggleRecord();
     }
   }, [handleToggleRecord]);
 
+  const handleRecordPointerCancel = useCallback(() => {
+    pressStartMsRef.current = null;
+    pressStartedRecordingRef.current = false;
+  }, []);
+
   const handleRecordClick = useCallback(() => {
-    if (skipNextRecordClickRef.current) {
-      skipNextRecordClickRef.current = false;
+    if (performance.now() - lastPointerDownAtRef.current < 600) {
       return;
     }
+    // Keyboard activation (Enter / Space)
     void handleToggleRecord();
   }, [handleToggleRecord]);
 
@@ -996,7 +1001,7 @@ export default function App() {
                 data-testid="record-btn"
                 onPointerDown={handleRecordPointerDown}
                 onPointerUp={handleRecordPointerUp}
-                onPointerCancel={handleRecordPointerUp}
+                onPointerCancel={handleRecordPointerCancel}
                 onClick={handleRecordClick}
                 disabled={isProcessingClip}
                 aria-label={
@@ -1086,6 +1091,7 @@ export default function App() {
           totalDuration={savedTotalDuration}
           bufferCache={playerRef.current?.getCache() ?? new Map()}
           capabilities={capabilities}
+          onRenameProject={(newName) => void handleRenameProject(project.id, newName)}
           onClose={() => setShowExport(false)}
         />
       )}

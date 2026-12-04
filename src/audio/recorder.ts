@@ -226,9 +226,15 @@ export class VoiceRecorder {
 
     document.addEventListener('visibilitychange', this.boundVisibilityHandler);
 
-    // Start with 200ms timeslice so chunks flush steadily even if interrupted on iOS
+    // On iOS Safari (audio/mp4), start() without timeslice produces one single clean MP4 container
+    // that always decodes reliably via decodeAudioData. For WebM/Ogg, 250ms timeslice flushes steadily.
+    const isMp4 = this.activeMimeType.toLowerCase().includes('mp4');
     try {
-      recorder.start(200);
+      if (isMp4) {
+        recorder.start();
+      } else {
+        recorder.start(250);
+      }
     } catch {
       recorder.start();
     }
