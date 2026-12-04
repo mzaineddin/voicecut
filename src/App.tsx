@@ -12,6 +12,7 @@ import {
   X,
   Loader2,
   Upload,
+  Trash2,
 } from 'lucide-react';
 import {
   getClipEffectiveDuration,
@@ -25,6 +26,7 @@ import {
   type VoicePreset,
 } from './types';
 import {
+  clearAllProjectAudio,
   createDefaultProject,
   deleteProject,
   deleteProjectMusic,
@@ -93,6 +95,7 @@ export default function App() {
 
   const [showExport, setShowExport] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [showClearAllConfirm, setShowClearAllConfirm] = useState(false);
 
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -557,6 +560,27 @@ export default function App() {
     setMusicSelected(false);
     showToast('Musik entfernt');
   }, [project, music, showToast]);
+
+  const handleClearAllAudio = useCallback(async () => {
+    if (!project || isRecording) return;
+    playerRef.current?.stop();
+    playerRef.current?.clearCache();
+    triggerHaptic([14, 40, 14]);
+    const clearedProject = await clearAllProjectAudio(project);
+    setClips([]);
+    setMusic(null);
+    setProject(clearedProject);
+    setSelectedClipId(null);
+    setMusicSelected(false);
+    setReplacingClipId(null);
+    setLastRemovedClip(null);
+    setShowClearAllConfirm(false);
+    livePlayheadRef.current = 0;
+    setPlayheadTime(0);
+    if (timerElRef.current) timerElRef.current.textContent = formatTimeCentis(0);
+    void refreshProjectList();
+    showToast('Alle Aufnahmen gelöscht');
+  }, [project, isRecording, refreshProjectList, showToast]);
 
   // CapCut-style Split Clip at White Playhead Line!
   const handleSplitAtPlayhead = useCallback(async () => {
@@ -1188,8 +1212,27 @@ export default function App() {
           </div>
         )}
 
-        {/* Center Duration Timer (updated directly via ref at 60fps during record/play!) */}
-        <section className="my-auto flex flex-col items-center py-0.5 text-center">
+        {/* Center Duration Timer + Red Clear-All Trash Button on the right */}
+        <section className="relative my-auto flex w-full flex-col items-center py-0.5 text-center">
+          {(clips.length > 0 || music !== null) && !isRecording && (
+            <button
+              type="button"
+              data-testid="clear-all-btn"
+              onClick={() => setShowClearAllConfirm(true)}
+              disabled={isProcessingClip}
+              aria-label="Alle Aufnahmen löschen"
+              title="Alle Audios auf einmal löschen"
+              className="absolute top-1/2 right-0 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full border transition-transform active:scale-90 disabled:opacity-40"
+              style={{
+                backgroundColor: 'rgba(240, 50, 75, 0.14)',
+                borderColor: 'rgba(240, 50, 75, 0.38)',
+                color: 'var(--accent-red)',
+              }}
+            >
+              <Trash2 size={18} />
+            </button>
+          )}
+
           <div
             ref={timerElRef}
             data-testid="duration-display"
@@ -1534,6 +1577,64 @@ export default function App() {
           onUpdateProject={handleUpdateProject}
           onClose={() => setShowSettings(false)}
         />
+      )}
+
+      {/* Safe Confirmation Dialog for Clear All Audio */}
+      {showClearAllConfirm && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-5 backdrop-blur-xs"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowClearAllConfirm(false);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Alle Aufnahmen löschen"
+            className="animate-sheet-up w-full max-w-xs rounded-3xl border p-5 text-center shadow-2xl"
+            style={{
+              backgroundColor: 'var(--bg-card)',
+              borderColor: 'var(--border-subtle)',
+            }}
+          >
+            <div
+              className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-full"
+              style={{
+                backgroundColor: 'rgba(240, 50, 75, 0.15)',
+                color: 'var(--accent-red)',
+              }}
+            >
+              <Trash2 size={22} />
+            </div>
+            <h2 className="m-0 text-base font-bold">Alle Audios löschen?</h2>
+            <p className="m-0 mt-1.5 text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+              {clips.length} {clips.length === 1 ? 'Audioabschnitt' : 'Audioabschnitte'}
+              {music ? ' und die Musik-Spur' : ''} werden komplett entfernt. Dein Sprechertext bleibt erhalten.
+            </p>
+            <div className="mt-4 grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setShowClearAllConfirm(false)}
+                className="h-11 rounded-2xl text-sm font-medium"
+                style={{
+                  backgroundColor: 'var(--bg-elevated)',
+                  color: 'var(--text-primary)',
+                }}
+              >
+                Abbrechen
+              </button>
+              <button
+                type="button"
+                data-testid="confirm-clear-all-btn"
+                onClick={() => void handleClearAllAudio()}
+                className="h-11 rounded-2xl text-sm font-semibold text-white"
+                style={{ backgroundColor: 'var(--accent-red)' }}
+              >
+                Alle löschen
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

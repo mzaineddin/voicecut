@@ -95,23 +95,27 @@ export class VoiceRecorder {
     }
 
     try {
+      // CRITICAL FOR iPHONE SAFARI (Apple Voice Memos quality!):
+      // echoCancellation: true & autoGainControl: true force iOS into muffled telephony/VoiceChat mode!
+      // Disabling them when Rauschfilter is off captures full-bandwidth 48kHz studio microphone audio.
       this.stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           sampleRate: { ideal: 48000 },
+          sampleSize: { ideal: 16 },
           channelCount: { ideal: 1 },
-          echoCancellation: true,
+          echoCancellation: false,
+          autoGainControl: false,
           noiseSuppression,
-          autoGainControl: true,
         },
       });
     } catch (err) {
-      // Fallback to simpler constraints if sampleRate/channelCount fail on older iOS devices
+      // Fallback to simpler constraints if sampleRate/sampleSize fail on older iOS devices
       if (err instanceof DOMException && err.name === 'OverconstrainedError') {
         this.stream = await navigator.mediaDevices.getUserMedia({
           audio: {
-            echoCancellation: true,
+            echoCancellation: false,
+            autoGainControl: false,
             noiseSuppression,
-            autoGainControl: true,
           },
         });
       } else {
@@ -160,8 +164,9 @@ export class VoiceRecorder {
 
     this.sourceNode = this.audioContext.createMediaStreamSource(stream);
     this.analyser = this.audioContext.createAnalyser();
-    this.analyser.fftSize = 256;
-    this.analyser.smoothingTimeConstant = 0.45;
+    // Higher resolution FFT + fast smooth response for silky 60/120fps Apple Voice Memos waveform
+    this.analyser.fftSize = 512;
+    this.analyser.smoothingTimeConstant = 0.25;
     this.sourceNode.connect(this.analyser);
   }
 
@@ -182,9 +187,10 @@ export class VoiceRecorder {
     const mimeType = detectBestRecordMimeType();
     let recorder: MediaRecorder;
     try {
+      // Request studio 256 kbps bitrate for crisp, lossless-grade iPhone Voice Memos fidelity
       recorder = mimeType
-        ? new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 192000 })
-        : new MediaRecorder(stream, { audioBitsPerSecond: 192000 });
+        ? new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 256000 })
+        : new MediaRecorder(stream, { audioBitsPerSecond: 256000 });
     } catch {
       try {
         recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
@@ -304,32 +310,55 @@ export class VoiceRecorder {
 
   private startMeterLoop(): void {
     this.stopMeterLoop();
-    const data = this.analyser ? new Uint8Array(this.analyser.fftSize) : null;
+    const data = this.analyser ? new Float32Array(this.analyser.fftSize) : null;
+    const byteData = this.analyser ? new Uint8Array(this.analyser.fftSize) : null;
+    let smoothedLevel = 0.06;
 
     const tick = () => {
       if (!this.isRecordingFlag) return;
       const now = performance.now();
       const elapsed = Math.max(0, (now - this.startTimeMs) / 1000);
 
-      let level = 0.08;
-      if (this.analyser && data) {
-        this.analyser.getByteTimeDomainData(data);
-        let peak = 0;
-        for (let i = 0; i < data.length; i++) {
-          const normalized = Math.abs(data[i] - 128) / 128;
-          if (normalized > peak) peak = normalized;
+      let rawLevel = 0.04;
+      if (this.analyser) {
+        // Prefer Float32 time-domain RMS+Peak for crisp, studio-accurate dynamic range
+        if (data && typeof this.analyser.getFloatTimeDomainData === 'function') {
+          this.analyser.getFloatTimeDomainData(data);
+          let sumSq = 0;
+          let peak = 0;
+          for (let i = 0; i < data.length; i++) {
+            const v = Math.abs(data[i]);
+            sumSq += v * v;
+            if (v > peak) peak = v;
+          }
+          const rms = Math.sqrt(sumSq / data.length);
+          const combined = rms * 2.4 + peak * 0.55;
+          rawLevel = Math.min(1, Math.pow(combined, 0.72));
+        } else if (byteData) {
+          this.analyser.getByteTimeDomainData(byteData);
+          let peak = 0;
+          for (let i = 0; i < byteData.length; i++) {
+            const normalized = Math.abs(byteData[i] - 128) / 128;
+            if (normalized > peak) peak = normalized;
+          }
+          rawLevel = Math.min(1, Math.pow(peak * 1.4, 0.78));
         }
-        level = Math.min(1, Math.pow(peak * 1.4, 0.8));
       }
 
-      if (now - this.lastPeakPushMs >= 55) {
-        this.livePeaks.push(Math.max(0.08, level));
+      // Fast attack, smooth natural decay -> buttery fluid motion without jitter
+      smoothedLevel =
+        rawLevel > smoothedLevel
+          ? smoothedLevel * 0.35 + rawLevel * 0.65
+          : smoothedLevel * 0.78 + rawLevel * 0.22;
+
+      if (now - this.lastPeakPushMs >= 50) {
+        this.livePeaks.push(Math.max(0.06, smoothedLevel));
         this.lastPeakPushMs = now;
       }
 
       this.callbacks.onLiveUpdate?.({
         elapsed,
-        level,
+        level: smoothedLevel,
         peaks: this.livePeaks,
       });
 

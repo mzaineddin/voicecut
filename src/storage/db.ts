@@ -222,6 +222,25 @@ export async function deleteProjectMusic(projectId: string): Promise<void> {
   await db.delete('music', projectId);
 }
 
+export async function clearAllProjectAudio(project: Project): Promise<Project> {
+  const db = await getDB();
+  const clips = await db.getAllFromIndex('clips', 'by-project', project.id);
+  const tx = db.transaction(['projects', 'clips', 'music'], 'readwrite');
+  for (const clip of clips) {
+    await tx.objectStore('clips').delete(clip.id);
+  }
+  await tx.objectStore('music').delete(project.id);
+  const updatedProject: Project = hydrateProject({
+    ...project,
+    clipIds: [],
+    totalDuration: 0,
+    updatedAt: Date.now(),
+  });
+  await tx.objectStore('projects').put(updatedProject);
+  await tx.done;
+  return updatedProject;
+}
+
 export async function renameProject(projectId: string, newName: string): Promise<Project | null> {
   const project = await getProject(projectId);
   if (!project) return null;

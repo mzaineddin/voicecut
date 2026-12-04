@@ -316,6 +316,18 @@ async function main() {
     await page.screenshot({ path: path.resolve(process.cwd(), 'e2e', 'voicecut-se.png') });
     console.log('  ✓ iPhone SE Layout (375x667) OK');
 
+    // Test Red Trash "Clear All Audio" button next to timer!
+    await page.getByTestId('clear-all-btn').click();
+    await page.getByTestId('confirm-clear-all-btn').click();
+    await page.waitForFunction(
+      () => document.querySelector('[data-testid="clip-count-summary"]')?.textContent?.includes('0 Audioabschnitte'),
+      null,
+      { timeout: 5000 },
+    );
+    const bodyAfterClear = await page.locator('body').innerText();
+    assert(bodyAfterClear.includes('Lieblingsprodukt'), 'Teleprompter script must stay intact after Clear All');
+    console.log('  ✓ Roter Papierkorb (Alle Audios löschen, Sprechertext bleibt erhalten) OK');
+
     assert(
       consoleErrors.length === 0,
       `Console/Page errors occurred during E2E test:\n${consoleErrors.join('\n')}`,

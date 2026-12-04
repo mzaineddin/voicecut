@@ -41,6 +41,9 @@ interface AudioTimelineProps {
 
 const PIXELS_PER_SECOND = 48;
 const MIN_CLIP_WIDTH_PX = 20;
+const WAVE_BAR_STEP = 4; // 4px pitch = 12 crisp bars/sec at 48px/sec
+const WAVE_BAR_WIDTH = 2.2;
+const WAVE_HEIGHT_CSS = 58;
 
 function getTrimmedPeaks(clip: AudioClip): number[] {
   if (!clip.peaks || clip.peaks.length === 0) {
@@ -78,14 +81,15 @@ interface ClipBlockProps {
 }
 
 /**
- * Memoized saved clip block so existing clips NEVER re-render during playback or live recording!
+ * Memoized saved clip block with razor-sharp Retina SVG waveform (matches live Retina canvas 1:1!).
  */
 const ClipBlock = memo<ClipBlockProps>(
   ({ clip, index, widthPx, duration, isSelected, isBeingReplaced, isRecording, onSelect }) => {
+    const innerWidth = Math.max(12, Math.round(widthPx - 12));
     const bars = useMemo(() => {
-      const barCount = Math.max(5, Math.floor((widthPx - 12) / 5));
+      const barCount = Math.max(4, Math.floor(innerWidth / WAVE_BAR_STEP));
       return resamplePeaks(getTrimmedPeaks(clip), barCount);
-    }, [clip, widthPx]);
+    }, [clip, innerWidth]);
 
     const isCrimson = isSelected || isBeingReplaced;
 
@@ -113,27 +117,40 @@ const ClipBlock = memo<ClipBlockProps>(
           contain: 'layout style paint',
         }}
       >
-        <span className="pointer-events-none absolute top-1 left-1.5 rounded bg-black/30 px-1 py-0.2 text-[10px] font-semibold text-white/90 tabular-nums">
+        <span className="pointer-events-none absolute top-1 left-1.5 z-10 rounded bg-black/30 px-1 py-0.2 text-[10px] font-semibold text-white/90 tabular-nums">
           {index + 1}
         </span>
 
         {widthPx >= 62 && (
-          <span className="pointer-events-none absolute right-1.5 bottom-1 rounded bg-black/25 px-1 text-[9px] font-medium text-white/85 tabular-nums">
+          <span className="pointer-events-none absolute right-1.5 bottom-1 z-10 rounded bg-black/25 px-1 text-[9px] font-medium text-white/85 tabular-nums">
             {duration.toFixed(1).replace('.', ',')}s
           </span>
         )}
 
-        <div className="flex h-full w-full items-center justify-center gap-[2.5px]">
-          {bars.map((peak, bIdx) => (
-            <span
-              key={bIdx}
-              className="w-[2.5px] rounded-full bg-white/90"
-              style={{
-                height: `${Math.max(12, Math.round(peak * 66))}%`,
-              }}
-            />
-          ))}
-        </div>
+        <svg
+          width={innerWidth}
+          height={WAVE_HEIGHT_CSS}
+          viewBox={`0 0 ${innerWidth} ${WAVE_HEIGHT_CSS}`}
+          className="pointer-events-none block"
+          aria-hidden="true"
+        >
+          {bars.map((peak, bIdx) => {
+            const h = Math.max(4, peak * (WAVE_HEIGHT_CSS * 0.78));
+            const x = bIdx * WAVE_BAR_STEP + (WAVE_BAR_STEP - WAVE_BAR_WIDTH) / 2;
+            const y = (WAVE_HEIGHT_CSS - h) / 2;
+            return (
+              <rect
+                key={bIdx}
+                x={x}
+                y={y}
+                width={WAVE_BAR_WIDTH}
+                height={h}
+                rx={WAVE_BAR_WIDTH / 2}
+                fill="rgba(255, 255, 255, 0.92)"
+              />
+            );
+          })}
+        </svg>
       </button>
     );
   },
@@ -166,8 +183,10 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
     const scrollRef = useRef<HTMLDivElement | null>(null);
     const liveClipElRef = useRef<HTMLDivElement | null>(null);
     const liveCanvasRef = useRef<HTMLCanvasElement | null>(null);
-    const livePeaksBufferRef = useRef<number[]>([]);
-    const lastPeakSampleMsRef = useRef(0);
+    // Slot-indexed peaks anchored strictly from the LEFT edge -> 0.00px wobble at 60/120fps!
+    const liveSlotPeaksRef = useRef<number[]>([]);
+    const liveCanvasCapacityRef = useRef(0);
+    const liveLastDrawnSlotRef = useRef(-1);
 
     const [containerWidth, setContainerWidth] = useState(360);
 
@@ -274,56 +293,89 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
         syncLiveRecording(elapsedSeconds: number, level: number) {
           const widthPx = Math.max(24, elapsedSeconds * PIXELS_PER_SECOND);
           if (liveClipElRef.current) {
-            liveClipElRef.current.style.width = `${widthPx}px`;
+            liveClipElRef.current.style.width = `${widthPx.toFixed(2)}px`;
           }
 
-          // Sample live peak every ~55ms and paint directly on lightweight Canvas
-          const now = performance.now();
-          if (now - lastPeakSampleMsRef.current >= 55) {
-            livePeaksBufferRef.current.push(Math.max(0.1, level));
-            lastPeakSampleMsRef.current = now;
+          // Anchor each bar permanently to its exact fixed X slot (x = slot * WAVE_BAR_STEP)
+          // -> completed bars NEVER shift, shake, or wobble!
+          const innerWidth = Math.max(12, widthPx - 12);
+          const currentSlot = Math.max(0, Math.floor(innerWidth / WAVE_BAR_STEP));
+          const slots = liveSlotPeaksRef.current;
+
+          // Fill any skipped slots smoothly if a frame dropped
+          while (slots.length <= currentSlot) {
+            const prev = slots.length > 0 ? slots[slots.length - 1] : 0.08;
+            slots.push(Math.max(0.06, prev * 0.7 + level * 0.3));
           }
+          // Smoothly animate the leading active bar in real time at 60/120fps
+          slots[currentSlot] = Math.max(
+            slots[currentSlot] * 0.5 + level * 0.5,
+            Math.min(1, level),
+          );
 
           const canvas = liveCanvasRef.current;
           if (canvas) {
-            const drawW = Math.max(20, Math.round(widthPx - 12));
-            const drawH = 56;
-            if (canvas.width !== drawW) canvas.width = drawW;
-            if (canvas.height !== drawH) canvas.height = drawH;
+            const dpr = Math.min(3, window.devicePixelRatio || 2);
+            // Only grow canvas backing buffer in 320px chunks (~every 6.5s), NEVER per frame!
+            const neededCssW = Math.max(320, Math.ceil((innerWidth + 64) / 320) * 320);
+            const resized = neededCssW !== liveCanvasCapacityRef.current;
+            if (resized) {
+              liveCanvasCapacityRef.current = neededCssW;
+              canvas.width = Math.round(neededCssW * dpr);
+              canvas.height = Math.round(WAVE_HEIGHT_CSS * dpr);
+              canvas.style.width = `${neededCssW}px`;
+              canvas.style.height = `${WAVE_HEIGHT_CSS}px`;
+              liveLastDrawnSlotRef.current = -1;
+            }
+
             const ctx = canvas.getContext('2d');
             if (ctx) {
-              ctx.clearRect(0, 0, drawW, drawH);
-              ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
-              const peaks = livePeaksBufferRef.current;
-              const barStep = 5;
-              const barW = 2.5;
-              const maxBars = Math.max(1, Math.floor(drawW / barStep));
-              const startIdx = Math.max(0, peaks.length - maxBars);
-              const count = peaks.length - startIdx;
-              const offsetX = Math.max(0, drawW - count * barStep);
-              for (let i = 0; i < count; i++) {
-                const p = peaks[startIdx + i];
-                const barH = Math.max(6, Math.round(p * drawH * 0.85));
-                const x = offsetX + i * barStep;
-                const y = (drawH - barH) / 2;
+              ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+              const drawBar = (slotIdx: number, isLeading: boolean) => {
+                const peak = Math.max(0.06, Math.min(1, slots[slotIdx] ?? 0.08));
+                const barH = Math.max(4, peak * (WAVE_HEIGHT_CSS * 0.82));
+                const x = slotIdx * WAVE_BAR_STEP + (WAVE_BAR_STEP - WAVE_BAR_WIDTH) / 2;
+                const y = (WAVE_HEIGHT_CSS - barH) / 2;
+                // Clear only this single bar's column (incremental O(1) repaint per frame!)
+                ctx.clearRect(slotIdx * WAVE_BAR_STEP, 0, WAVE_BAR_STEP, WAVE_HEIGHT_CSS);
+                ctx.fillStyle = isLeading ? '#ffffff' : 'rgba(255, 255, 255, 0.90)';
                 ctx.beginPath();
-                ctx.roundRect?.(x, y, barW, barH, 1.5);
-                if (!ctx.roundRect) ctx.rect(x, y, barW, barH);
+                if (typeof ctx.roundRect === 'function') {
+                  ctx.roundRect(x, y, WAVE_BAR_WIDTH, barH, WAVE_BAR_WIDTH / 2);
+                } else {
+                  ctx.rect(x, y, WAVE_BAR_WIDTH, barH);
+                }
                 ctx.fill();
+              };
+
+              if (resized || liveLastDrawnSlotRef.current < 0) {
+                ctx.clearRect(0, 0, neededCssW, WAVE_HEIGHT_CSS);
+                for (let s = 0; s <= currentSlot; s++) {
+                  drawBar(s, s === currentSlot);
+                }
+              } else {
+                // Redraw only the previous slot (to finalize it) + the active leading slot -> blazing 120fps!
+                const fromSlot = Math.max(0, liveLastDrawnSlotRef.current);
+                for (let s = fromSlot; s <= currentSlot; s++) {
+                  drawBar(s, s === currentSlot);
+                }
               }
+              liveLastDrawnSlotRef.current = currentSlot;
             }
           }
 
           if (scrollRef.current && !replacingClipId) {
             const targetScroll = Math.max(0, savedWidthPx + widthPx);
-            ignoreScrollUntilRef.current = now + 180;
+            ignoreScrollUntilRef.current = performance.now() + 180;
             lastProgrammaticTargetRef.current = targetScroll;
             scrollRef.current.scrollLeft = targetScroll;
           }
         },
         resetLiveRecording() {
-          livePeaksBufferRef.current = [];
-          lastPeakSampleMsRef.current = 0;
+          liveSlotPeaksRef.current = [];
+          liveCanvasCapacityRef.current = 0;
+          liveLastDrawnSlotRef.current = -1;
           if (liveClipElRef.current) {
             liveClipElRef.current.style.width = '24px';
           }
@@ -528,12 +580,12 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
                     />
                   ))}
 
-                  {/* 60fps Canvas-Driven Live Recording Clip */}
+                  {/* 60/120fps HiDPI Retina Canvas-Driven Live Recording Clip (anchored left -> zero wobble!) */}
                   {isAppendingRecording && (
                     <div
                       ref={liveClipElRef}
                       data-testid="live-recording-clip"
-                      className="relative flex h-[74px] shrink-0 items-center justify-end overflow-hidden rounded-[13px] border-2 px-1.5"
+                      className="relative flex h-[74px] shrink-0 items-center justify-start overflow-hidden rounded-[13px] border-2 px-1.5"
                       style={{
                         width: '24px',
                         backgroundColor: 'var(--clip-red)',
@@ -547,7 +599,8 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
                       </span>
                       <canvas
                         ref={liveCanvasRef}
-                        className="h-[56px] w-full"
+                        className="block shrink-0"
+                        style={{ height: `${WAVE_HEIGHT_CSS}px` }}
                       />
                     </div>
                   )}

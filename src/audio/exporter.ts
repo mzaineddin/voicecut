@@ -63,10 +63,10 @@ export function encodeWavBlob(pcm: PCMData): Blob {
 }
 
 /**
- * Encodes PCMData into an MP3 Blob (192 kbps) fully client-side using @breezystack/lamejs.
+ * Encodes PCMData into a studio-quality MP3 Blob (256 kbps) fully client-side using @breezystack/lamejs.
  * Loaded lazily on demand to keep initial app startup instant on mobile.
  */
-export async function encodeMp3Blob(pcm: PCMData, kbps = 192): Promise<Blob> {
+export async function encodeMp3Blob(pcm: PCMData, kbps = 256): Promise<Blob> {
   const { Mp3Encoder } = await import('@breezystack/lamejs');
   const numChannels = Math.min(2, pcm.channels.length);
   const encoder = new Mp3Encoder(numChannels, pcm.sampleRate, kbps);
@@ -98,7 +98,7 @@ export async function encodeMp3Blob(pcm: PCMData, kbps = 192): Promise<Blob> {
  * Encodes PCMData into an M4A (AAC-LC in MP4 container) Blob using WebCodecs AudioEncoder + mp4-muxer.
  * Only called when AudioEncoder with mp4a.40.2 is supported by the current browser.
  */
-export async function encodeM4aBlob(pcm: PCMData, bitrate = 128000): Promise<Blob> {
+export async function encodeM4aBlob(pcm: PCMData, bitrate = 192000): Promise<Blob> {
   if (typeof AudioEncoder === 'undefined' || typeof AudioData === 'undefined') {
     throw new Error('M4A-Export (WebCodecs AudioEncoder) wird von diesem Browser nicht unterstützt.');
   }
@@ -179,7 +179,7 @@ export async function encodeM4aBlob(pcm: PCMData, bitrate = 128000): Promise<Blo
  * 100% client-side using WebCodecs VideoEncoder + AudioEncoder + mp4-muxer.
  * Super fast (2 fps black canvas) and ready for TikTok, Instagram Reels, CapCut, or iPhone Photos!
  */
-export async function encodeMp4BlackVideoBlob(pcm: PCMData, audioBitrate = 160000): Promise<Blob> {
+export async function encodeMp4BlackVideoBlob(pcm: PCMData, audioBitrate = 192000): Promise<Blob> {
   if (
     typeof VideoEncoder === 'undefined' ||
     typeof AudioEncoder === 'undefined' ||

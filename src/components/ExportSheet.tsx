@@ -237,7 +237,7 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
     {
       id: 'mp3',
       label: 'MP3 Audio',
-      subtitle: 'Kompakt (192 kbps) inkl. Stimm-Klang & Musik · ideal für CapCut, Reels & Teilen',
+      subtitle: 'Studio-Qualität (256 kbps) inkl. Stimm-Klang & Musik · ideal für CapCut, Reels & Teilen',
       supported: true,
       badge: 'Standard',
     },
