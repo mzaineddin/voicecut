@@ -59,6 +59,7 @@ export class VoiceRecorder {
   private stopPromiseResolver: ((res: RecordingResult) => void) | null = null;
   private stopPromiseRejecter: ((err: Error) => void) | null = null;
   private interruptionHandled = false;
+  private idleReleaseTimer: number | null = null;
 
   private boundVisibilityHandler: () => void;
 
@@ -187,8 +188,12 @@ export class VoiceRecorder {
   public async start(options?: { noiseSuppression?: boolean }): Promise<void> {
     if (this.isRecordingFlag) return;
 
+    if (this.idleReleaseTimer !== null) {
+      window.clearTimeout(this.idleReleaseTimer);
+      this.idleReleaseTimer = null;
+    }
+
     // Reset iOS audioSession from 'playback' back to 'auto' before getUserMedia()
-    // (otherwise iOS throws "Audio session category is not compatible with audio capture"!)
     setIOSAudioSession('auto');
     const noiseSuppression = Boolean(options?.noiseSuppression);
     const stream = await this.ensureStream(noiseSuppression);
@@ -234,10 +239,15 @@ export class VoiceRecorder {
     recorder.onstop = () => {
       this.stopMeterLoop();
       this.isRecordingFlag = false;
-      // CRITICAL FOR iPHONE SPEAKER VOLUME:
-      // Release mic stream immediately after stopping so iOS exits quiet earpiece PlayAndRecord mode
-      // and plays audio back at full volume through the bottom loudspeaker!
-      this.releaseStream();
+      // Keep mic stream warm between consecutive sentences for 0ms instant next-clip start!
+      // Stream is automatically released immediately when user taps Play/Export, or after 30s idle.
+      if (this.idleReleaseTimer !== null) window.clearTimeout(this.idleReleaseTimer);
+      this.idleReleaseTimer = window.setTimeout(() => {
+        if (!this.isRecordingFlag) {
+          this.releaseStream(true);
+        }
+      }, 30000);
+
       const elapsed = Math.max(0.05, (performance.now() - this.startTimeMs) / 1000);
       const finalMime = recorder.mimeType || this.activeMimeType || 'audio/webm';
       const blob = new Blob(this.chunks, { type: finalMime });
@@ -448,6 +458,10 @@ export class VoiceRecorder {
   }
 
   public releaseStream(switchToPlayback = true): void {
+    if (this.idleReleaseTimer !== null) {
+      window.clearTimeout(this.idleReleaseTimer);
+      this.idleReleaseTimer = null;
+    }
     this.stopMeterLoop();
     try {
       this.sourceNode?.disconnect();

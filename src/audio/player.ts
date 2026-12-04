@@ -73,6 +73,11 @@ export class TimelinePlayer {
     this.invalidateMixCache();
   }
 
+  /** Cancel any in-flight background prewarm immediately (e.g. when user starts next recording). */
+  public cancelPrewarm(): void {
+    this.prewarmToken++;
+  }
+
   private invalidateMixCache(): void {
     this.cachedMixKey = '';
     if (this.cachedMixUrl) {

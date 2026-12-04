@@ -130,9 +130,9 @@ export default function App() {
   const toastTimerRef = useRef<number | null>(null);
   const liveReplayTimerRef = useRef<number | null>(null);
   const recordMutexRef = useRef(false);
-  const pressStartMsRef = useRef<number | null>(null);
+  const recordingStartedAtMsRef = useRef<number | null>(null);
   const pressStartedRecordingRef = useRef(false);
-  const lastPointerDownAtRef = useRef(0);
+  const lastPointerActivityAtRef = useRef(0);
 
   const projectRef = useRef<Project | null>(null);
   const clipsRef = useRef<AudioClip[]>([]);
@@ -193,7 +193,8 @@ export default function App() {
   );
   savedTotalDurationRef.current = savedTotalDuration;
 
-  // Finalize a recorded audio blob -> decode -> extract waveform -> save to IndexedDB
+  // Finalize a recorded audio blob IMMEDIATELY (0ms non-blocking!) so user can start
+  // the next sentence right away, while high-res waveform & exact decode refine silently in background!
   const finalizeRecordingResult = useCallback(
     async (result: RecordingResult, replaceTargetId: string | null) => {
       const currentProject = projectRef.current;
@@ -205,85 +206,115 @@ export default function App() {
         return;
       }
 
-      setIsProcessingClip(true);
-      try {
-        let duration = result.approxDuration;
-        let peaks = result.livePeaks;
-        let decodedBuffer: AudioBuffer | null = null;
+      if (micMeterBarRef.current) micMeterBarRef.current.style.width = '0%';
 
-        try {
-          const ctx = await playerRef.current?.ensureContext();
-          decodedBuffer = await decodeBlobToAudioBuffer(result.blob, ctx);
-          if (decodedBuffer && Number.isFinite(decodedBuffer.duration) && decodedBuffer.duration > 0) {
-            duration = decodedBuffer.duration;
-            peaks = extractWaveformPeaks(decodedBuffer);
-          }
-        } catch {
-          // Keep approxDuration and livePeaks
-        }
+      // 1. Add clip IMMEDIATELY using approxDuration + livePeaks -> 0ms wait before next sentence!
+      const newClip: AudioClip = {
+        id: createId('clip'),
+        projectId: currentProject.id,
+        blob: result.blob,
+        mimeType: result.mimeType,
+        duration: result.approxDuration,
+        trimStart: 0,
+        trimEnd: result.approxDuration,
+        peaks: result.livePeaks,
+        createdAt: Date.now(),
+      };
 
-        const newClip: AudioClip = {
-          id: createId('clip'),
-          projectId: currentProject.id,
-          blob: result.blob,
-          mimeType: result.mimeType,
-          duration,
-          trimStart: 0,
-          trimEnd: duration,
-          peaks,
-          createdAt: Date.now(),
-        };
-
-        if (decodedBuffer) {
-          playerRef.current?.cacheBuffer(newClip.id, decodedBuffer);
-        }
-
-        let nextClips: AudioClip[];
-        let savedProject: Project;
-        if (replaceTargetId) {
-          const targetIdx = currentClips.findIndex((c) => c.id === replaceTargetId);
-          if (targetIdx !== -1) {
-            nextClips = [...currentClips];
-            nextClips[targetIdx] = newClip;
-            playerRef.current?.evictBuffer(replaceTargetId);
-            savedProject = await replaceClipAndUpdateProject(
-              currentProject,
-              replaceTargetId,
-              newClip,
-              nextClips,
-            );
-          } else {
-            nextClips = [...currentClips, newClip];
-            savedProject = await saveClipAndUpdateProject(currentProject, newClip, nextClips);
-          }
-          setReplacingClipId(null);
-          setSelectedClipId(newClip.id);
+      let nextClips: AudioClip[];
+      if (replaceTargetId) {
+        const targetIdx = currentClips.findIndex((c) => c.id === replaceTargetId);
+        if (targetIdx !== -1) {
+          nextClips = [...currentClips];
+          nextClips[targetIdx] = newClip;
+          playerRef.current?.evictBuffer(replaceTargetId);
         } else {
           nextClips = [...currentClips, newClip];
-          setSelectedClipId(null);
-          savedProject = await saveClipAndUpdateProject(currentProject, newClip, nextClips);
         }
-        setClips(nextClips);
+        setReplacingClipId(null);
+        setSelectedClipId(newClip.id);
+      } else {
+        nextClips = [...currentClips, newClip];
+        setSelectedClipId(null);
+      }
+
+      clipsRef.current = nextClips;
+      setClips(nextClips);
+      const immediateTotal = nextClips.reduce((sum, c) => sum + getClipEffectiveDuration(c), 0);
+      savedTotalDurationRef.current = immediateTotal;
+      livePlayheadRef.current = immediateTotal;
+      setPlayheadTime(immediateTotal);
+
+      if (replaceTargetId) {
+        showToast('Abschnitt ersetzt');
+      }
+
+      // 2. Persist immediately to IndexedDB
+      try {
+        const savedProject = replaceTargetId
+          ? await replaceClipAndUpdateProject(currentProject, replaceTargetId, newClip, nextClips)
+          : await saveClipAndUpdateProject(currentProject, newClip, nextClips);
+        projectRef.current = savedProject;
         setProject(savedProject);
-
-        const nextTotal = nextClips.reduce((sum, c) => sum + getClipEffectiveDuration(c), 0);
-        livePlayheadRef.current = nextTotal;
-        setPlayheadTime(nextTotal);
         void refreshProjectList();
-
-        if (replaceTargetId) {
-          showToast('Abschnitt ersetzt');
-        }
       } catch (err) {
         setErrorBanner(
           err instanceof Error
             ? `Aufnahme konnte nicht gespeichert werden: ${err.message}`
             : 'Aufnahme konnte nicht gespeichert werden.',
         );
-      } finally {
-        setIsProcessingClip(false);
-        if (micMeterBarRef.current) micMeterBarRef.current.style.width = '0%';
+        return;
       }
+
+      // 3. Silently decode exact sample duration & high-res peaks in background (never blocks next take!)
+      void (async () => {
+        try {
+          const ctx = await playerRef.current?.ensureContext();
+          const decodedBuffer = await decodeBlobToAudioBuffer(result.blob, ctx);
+          if (!decodedBuffer || !Number.isFinite(decodedBuffer.duration) || decodedBuffer.duration <= 0) {
+            return;
+          }
+          playerRef.current?.cacheBuffer(newClip.id, decodedBuffer);
+          const exactDuration = decodedBuffer.duration;
+          const exactPeaks = extractWaveformPeaks(decodedBuffer);
+
+          // Only update clip if it still exists in the current project (wasn't undone/deleted),
+          // preserving any user trim or label edits made in the meantime.
+          const existing = clipsRef.current.find((c) => c.id === newClip.id);
+          if (!existing) return;
+
+          const untouchedTrimEnd = Math.abs(existing.trimEnd - existing.duration) < 0.05;
+          const refinedClip: AudioClip = {
+            ...existing,
+            duration: exactDuration,
+            trimStart: Math.min(existing.trimStart, Math.max(0, exactDuration - 0.05)),
+            trimEnd: untouchedTrimEnd
+              ? exactDuration
+              : Math.min(existing.trimEnd, exactDuration),
+            peaks: exactPeaks,
+          };
+          const updatedList = clipsRef.current.map((c) => (c.id === newClip.id ? refinedClip : c));
+          clipsRef.current = updatedList;
+          setClips(updatedList);
+          await saveClip(refinedClip);
+
+          const latestProj = projectRef.current;
+          if (latestProj && latestProj.id === currentProject.id) {
+            const exactTotal = updatedList.reduce((sum, c) => sum + getClipEffectiveDuration(c), 0);
+            savedTotalDurationRef.current = exactTotal;
+            if (!recorderRef.current?.isRecording && !playerRef.current?.isPlaying) {
+              livePlayheadRef.current = exactTotal;
+              setPlayheadTime(exactTotal);
+            }
+            const updatedProj = await saveProject({ ...latestProj, totalDuration: exactTotal });
+            projectRef.current = updatedProj;
+            setProject(updatedProj);
+            void refreshProjectList();
+          }
+        } catch {
+          // Keep approxDuration and livePeaks gracefully
+        }
+      })();
     },
     [refreshProjectList, showToast],
   );
@@ -381,11 +412,13 @@ export default function App() {
   }, [finalizeRecordingResult]);
 
   // Background prewarm of merged WAV mix -> makes tapping "Anhören" 0ms instant & 100% iOS gesture-safe!
+  // Debounced at 900ms so rapid consecutive sentence-by-sentence takes never trigger heavy DSP on main thread.
   useEffect(() => {
     if (isRecording || isLoading || !project || clips.length === 0) return;
     const timer = window.setTimeout(() => {
+      if (recorderRef.current?.isRecording) return;
       void playerRef.current?.prewarmMix(clips, project.audioSettings, music);
-    }, 140);
+    }, 900);
     return () => window.clearTimeout(timer);
   }, [clips, project, music, isRecording, isLoading]);
 
@@ -668,6 +701,7 @@ export default function App() {
       }
 
       playerRef.current?.stop();
+      playerRef.current?.cancelPrewarm();
       setLastRemovedClip(null);
       setMusicSelected(false);
       timelineRef.current?.resetLiveRecording();
@@ -677,9 +711,11 @@ export default function App() {
         await recorder.start({
           noiseSuppression: project.audioSettings.noiseReduction,
         });
+        recordingStartedAtMsRef.current = performance.now();
         setIsRecording(true);
         void wakeLockRef.current?.acquire();
       } catch (err) {
+        recordingStartedAtMsRef.current = null;
         setIsRecording(false);
         void wakeLockRef.current?.release();
         setErrorBanner(translateMicError(err));
@@ -689,41 +725,50 @@ export default function App() {
     }
   }, [isProcessingClip, project, finalizeRecordingResult]);
 
-  // Hybrid Tap-OR-Hold Record Button (100% iOS gesture-safe!)
+  // Hybrid Tap-OR-Hold Record Button (ZERO accidental instant-stops!):
+  // Hold-to-Stop ONLY triggers if you deliberately hold for >= 750ms of ACTUAL recording time
+  // (measured AFTER getUserMedia finishes, never before!).
+  // Also suppresses ALL trailing synthetic browser `click` events after ANY pointerdown/pointerup!
   const handleRecordPointerDown = useCallback(() => {
+    lastPointerActivityAtRef.current = performance.now();
     if (isProcessingClip || recordMutexRef.current || !project) return;
-    lastPointerDownAtRef.current = performance.now();
 
     if (recorderRef.current?.isRecording) {
-      pressStartMsRef.current = null;
+      recordingStartedAtMsRef.current = null;
       pressStartedRecordingRef.current = false;
       void handleToggleRecord();
       return;
     }
 
-    pressStartMsRef.current = performance.now();
+    recordingStartedAtMsRef.current = null;
     pressStartedRecordingRef.current = true;
     void handleToggleRecord();
   }, [isProcessingClip, project, handleToggleRecord]);
 
   const handleRecordPointerUp = useCallback(() => {
-    if (!pressStartedRecordingRef.current || pressStartMsRef.current === null) return;
-    const heldMs = performance.now() - pressStartMsRef.current;
-    pressStartMsRef.current = null;
+    lastPointerActivityAtRef.current = performance.now();
+    if (!pressStartedRecordingRef.current) return;
     pressStartedRecordingRef.current = false;
 
-    if (heldMs >= 450 && recorderRef.current?.isRecording) {
-      void handleToggleRecord();
+    const startedAt = recordingStartedAtMsRef.current;
+    if (startedAt !== null && recorderRef.current?.isRecording) {
+      const actualRecordedMs = performance.now() - startedAt;
+      if (actualRecordedMs >= 750) {
+        void handleToggleRecord();
+      }
     }
   }, [handleToggleRecord]);
 
   const handleRecordPointerCancel = useCallback(() => {
-    pressStartMsRef.current = null;
+    lastPointerActivityAtRef.current = performance.now();
     pressStartedRecordingRef.current = false;
   }, []);
 
   const handleRecordClick = useCallback(() => {
-    if (performance.now() - lastPointerDownAtRef.current < 600) {
+    // Only allow keyboard (Enter/Space) or programmatic clicks without a preceding pointer event.
+    // Pointer interactions (touch/mouse) are handled exclusively by pointerdown/pointerup so
+    // releasing a finger after 600ms+ can NEVER trigger a spurious stop click!
+    if (performance.now() - lastPointerActivityAtRef.current < 800) {
       return;
     }
     void handleToggleRecord();
@@ -859,6 +904,10 @@ export default function App() {
       return;
     }
 
+    // Release warm mic stream right when user taps Play so iOS switches immediately
+    // to 100% loud bottom-speaker playback (AVPlayer)!
+    recorderRef.current?.releaseStream(true);
+
     setIsPreparingPlay(true);
     try {
       const startAt = playheadTime >= savedTotalDuration - 0.12 ? 0 : Math.max(0, playheadTime);
@@ -887,6 +936,8 @@ export default function App() {
     if (!selectedClip || isRecording) return;
     const player = playerRef.current;
     if (!player) return;
+
+    recorderRef.current?.releaseStream(true);
 
     let clipStart = 0;
     for (let i = 0; i < selectedClipIndex; i++) {
@@ -1573,6 +1624,7 @@ export default function App() {
           data-testid="export-btn"
           onClick={() => {
             playerRef.current?.stop();
+            recorderRef.current?.releaseStream(true);
             setShowExport(true);
           }}
           disabled={isRecording || isProcessingClip || clips.length === 0}
