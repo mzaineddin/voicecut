@@ -479,7 +479,7 @@ export async function mergeClipsToPCM(
       bufferCache?.set(clip.id, audioBuffer);
     }
 
-    if (i === 0 && audioBuffer.sampleRate >= 22050 && audioBuffer.sampleRate <= 48000) {
+    if (i === 0 && (audioBuffer.sampleRate === 44100 || audioBuffer.sampleRate === 48000)) {
       chosenRate = audioBuffer.sampleRate;
     }
 

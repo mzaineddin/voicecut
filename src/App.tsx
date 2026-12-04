@@ -124,6 +124,7 @@ export default function App() {
   const playerRef = useRef<TimelinePlayer | null>(null);
   const wakeLockRef = useRef<ScreenWakeLock | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const liveReplayTimerRef = useRef<number | null>(null);
   const pressStartMsRef = useRef<number | null>(null);
   const pressStartedRecordingRef = useRef(false);
   const lastPointerDownAtRef = useRef(0);
@@ -361,6 +362,7 @@ export default function App() {
 
     return () => {
       active = false;
+      if (liveReplayTimerRef.current !== null) window.clearTimeout(liveReplayTimerRef.current);
       void wakeLockRef.current?.release();
       recorder.dispose();
       player.dispose();
@@ -521,9 +523,23 @@ export default function App() {
       setMusic((prev) => {
         if (!prev) return prev;
         const next: BackgroundMusic = { ...prev, ...patch };
-        if (patch.volume !== undefined) {
+        if (patch.volume !== undefined && Object.keys(patch).length === 1) {
           const liveGain = next.ducking ? next.volume * 0.65 : next.volume;
           playerRef.current?.setLiveMusicVolume(liveGain);
+        } else if (playerRef.current?.isPlaying && clipsRef.current.length > 0) {
+          if (liveReplayTimerRef.current !== null) window.clearTimeout(liveReplayTimerRef.current);
+          liveReplayTimerRef.current = window.setTimeout(() => {
+            const startAt =
+              livePlayheadRef.current >= savedTotalDurationRef.current - 0.12
+                ? 0
+                : livePlayheadRef.current;
+            void playerRef.current?.playTimeline(
+              clipsRef.current,
+              startAt,
+              projectRef.current?.audioSettings,
+              next,
+            );
+          }, 160);
         }
         void saveProjectMusic(next);
         return next;
@@ -767,6 +783,21 @@ export default function App() {
       if (!project) return;
       const nextSettings = { ...project.audioSettings, ...patch };
       handleUpdateProject({ audioSettings: nextSettings });
+      if (playerRef.current?.isPlaying && clipsRef.current.length > 0) {
+        if (liveReplayTimerRef.current !== null) window.clearTimeout(liveReplayTimerRef.current);
+        liveReplayTimerRef.current = window.setTimeout(() => {
+          const startAt =
+            livePlayheadRef.current >= savedTotalDurationRef.current - 0.12
+              ? 0
+              : livePlayheadRef.current;
+          void playerRef.current?.playTimeline(
+            clipsRef.current,
+            startAt,
+            nextSettings,
+            musicRef.current,
+          );
+        }, 180);
+      }
     },
     [project, handleUpdateProject],
   );

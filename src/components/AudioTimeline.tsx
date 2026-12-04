@@ -570,7 +570,7 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
                         boxShadow: musicSelected ? '0 0 0 2px rgba(99, 102, 241, 0.45)' : 'none',
                       }}
                     >
-                      <span className="flex min-w-0 items-center gap-1.5 truncate font-medium">
+                      <span className="sticky left-2 flex min-w-0 items-center gap-1.5 truncate font-medium">
                         <Music size={12} className="shrink-0" />
                         <span className="truncate">{music.name}</span>
                       </span>

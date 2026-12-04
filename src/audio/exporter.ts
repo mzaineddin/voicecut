@@ -238,11 +238,24 @@ export async function encodeMp4BlackVideoBlob(pcm: PCMData, audioBitrate = 16000
     },
   });
 
+  let chosenAudioBitrate = audioBitrate;
+  try {
+    const check = await AudioEncoder.isConfigSupported({
+      codec: 'mp4a.40.2',
+      sampleRate,
+      numberOfChannels,
+      bitrate: audioBitrate,
+    });
+    if (!check.supported) chosenAudioBitrate = 128000;
+  } catch {
+    chosenAudioBitrate = 128000;
+  }
+
   audioEncoder.configure({
     codec: 'mp4a.40.2',
     sampleRate,
     numberOfChannels,
-    bitrate: audioBitrate,
+    bitrate: chosenAudioBitrate,
   });
 
   // Render one crisp pure-black 9:16 canvas frame and reuse it cleanly

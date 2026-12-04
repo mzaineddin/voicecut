@@ -1,6 +1,7 @@
 import React from 'react';
-import { Music, Volume2, Trash2, X, RefreshCw } from 'lucide-react';
+import { Music, Volume2, Trash2, X, RefreshCw, Clock } from 'lucide-react';
 import type { BackgroundMusic } from '../types';
+import { formatTimeShort } from '../utils/format';
 
 interface MusicControlsBarProps {
   music: BackgroundMusic;
@@ -53,7 +54,7 @@ export const MusicControlsBar: React.FC<MusicControlsBarProps> = ({
       </div>
 
       {/* Live Volume Slider (0% - 100%) */}
-      <div className="mb-3 flex items-center gap-2.5 text-xs">
+      <div className="mb-2.5 flex items-center gap-2.5 text-xs">
         <Volume2 size={15} style={{ color: '#818cf8' }} className="shrink-0" />
         <span className="w-16 shrink-0" style={{ color: 'var(--text-secondary)' }}>
           Lautstärke
@@ -71,6 +72,30 @@ export const MusicControlsBar: React.FC<MusicControlsBarProps> = ({
         />
         <span className="w-10 text-right font-semibold tabular-nums">{volumePercent}%</span>
       </div>
+
+      {/* Music Start Offset Slider (jump straight to beat drop / chorus!) */}
+      {music.duration > 2 && (
+        <div className="mb-3 flex items-center gap-2.5 text-xs">
+          <Clock size={14} style={{ color: '#818cf8' }} className="shrink-0" />
+          <span className="w-16 shrink-0" style={{ color: 'var(--text-secondary)' }}>
+            Startpunkt
+          </span>
+          <input
+            type="range"
+            min={0}
+            max={Math.max(0, Math.floor(music.duration - 1))}
+            step={1}
+            aria-label="Musik-Startpunkt"
+            data-testid="music-offset-slider"
+            value={Math.round(music.startOffset)}
+            onChange={(e) => onUpdateMusic({ startOffset: Number(e.target.value) })}
+            className="flex-1 accent-[#6366f1]"
+          />
+          <span className="w-10 text-right font-semibold tabular-nums">
+            {formatTimeShort(music.startOffset)}
+          </span>
+        </div>
+      )}
 
       {/* Toggles + Replace/Delete */}
       <div className="flex flex-wrap items-center gap-1.5">
