@@ -1,5 +1,5 @@
-import React from 'react';
-import { Sparkles, Volume2, Wind, Scissors } from 'lucide-react';
+import React, { useState } from 'react';
+import { Sparkles, Volume2, Wind, Scissors, SlidersHorizontal, RotateCcw } from 'lucide-react';
 import {
   VOICE_PRESET_INFO,
   type AudioEnhancementSettings,
@@ -11,17 +11,25 @@ interface QuickSoundBarProps {
   disabled?: boolean;
   onSelectPreset: (preset: VoicePreset) => void;
   onToggleSetting: (key: 'noiseReduction' | 'normalizeLoudness' | 'trimSilence') => void;
+  onUpdateFineTune: (patch: Partial<Pick<AudioEnhancementSettings, 'warmth' | 'clarity' | 'voiceVolume'>>) => void;
 }
 
-const PRESET_ORDER: VoicePreset[] = ['original', 'studio', 'deep', 'soft', 'male', 'female'];
+const PRESET_ORDER: VoicePreset[] = ['original', 'studio', 'deep', 'soft', 'bright'];
 
 export const QuickSoundBar: React.FC<QuickSoundBarProps> = ({
   settings,
   disabled = false,
   onSelectPreset,
   onToggleSetting,
+  onUpdateFineTune,
 }) => {
+  const [showSliders, setShowSliders] = useState(false);
+
   const activePreset = settings.voicePreset ?? 'original';
+  const hasCustomTune =
+    Math.abs(settings.warmth ?? 0) >= 4 ||
+    Math.abs(settings.clarity ?? 0) >= 4 ||
+    Math.abs((settings.voiceVolume ?? 1) - 1) >= 0.02;
 
   return (
     <section
@@ -36,11 +44,12 @@ export const QuickSoundBar: React.FC<QuickSoundBarProps> = ({
         <span>Stimm-Klang & Filter</span>
         <span>← wischen →</span>
       </div>
+
       <div
         className="timeline-scroll flex items-center gap-1.5 overflow-x-auto pb-1"
         style={{ WebkitOverflowScrolling: 'touch' }}
       >
-        {/* Voice Presets */}
+        {/* Natural Studio Voice Presets */}
         {PRESET_ORDER.map((preset) => {
           const info = VOICE_PRESET_INFO[preset];
           const isActive = activePreset === preset;
@@ -71,6 +80,24 @@ export const QuickSoundBar: React.FC<QuickSoundBarProps> = ({
             </button>
           );
         })}
+
+        {/* Manual Fine-Tuning Sliders Toggle */}
+        <button
+          type="button"
+          disabled={disabled}
+          data-testid="quick-finetune-btn"
+          aria-expanded={showSliders}
+          onClick={() => setShowSliders((v) => !v)}
+          className="flex h-8 shrink-0 items-center gap-1 rounded-full border px-3 text-xs font-medium transition-all active:scale-95 disabled:opacity-40"
+          style={{
+            backgroundColor: showSliders || hasCustomTune ? 'var(--bg-elevated)' : 'var(--bg-card)',
+            borderColor: showSliders || hasCustomTune ? 'var(--accent-red)' : 'var(--border-subtle)',
+            color: showSliders || hasCustomTune ? 'var(--text-primary)' : 'var(--text-secondary)',
+          }}
+        >
+          <SlidersHorizontal size={12} />
+          <span>Regler</span>
+        </button>
 
         {/* Divider */}
         <span
@@ -136,6 +163,89 @@ export const QuickSoundBar: React.FC<QuickSoundBarProps> = ({
           <span>Stille weg</span>
         </button>
       </div>
+
+      {/* Expandable 3-Slider Studio Fine-Tuning Drawer */}
+      {showSliders && (
+        <div
+          data-testid="finetune-panel"
+          className="animate-sheet-up mt-1.5 space-y-2 rounded-2xl border p-3 text-xs"
+          style={{
+            backgroundColor: 'var(--bg-card)',
+            borderColor: 'var(--border-subtle)',
+          }}
+        >
+          <div className="flex items-center justify-between">
+            <span className="font-semibold">Stimme fein abstimmen</span>
+            {hasCustomTune && (
+              <button
+                type="button"
+                onClick={() => onUpdateFineTune({ warmth: 0, clarity: 0, voiceVolume: 1 })}
+                className="flex items-center gap-1 text-[11px] font-medium"
+                style={{ color: 'var(--clip-teal-border)' }}
+              >
+                <RotateCcw size={11} /> Reset
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <span className="w-20 shrink-0 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+              Tiefe / Wärme
+            </span>
+            <input
+              type="range"
+              min={-100}
+              max={100}
+              step={5}
+              aria-label="Tiefe und Wärme"
+              value={settings.warmth ?? 0}
+              onChange={(e) => onUpdateFineTune({ warmth: Number(e.target.value) })}
+              className="flex-1 accent-[#f0324b]"
+            />
+            <span className="w-10 text-right tabular-nums text-[11px]">
+              {(settings.warmth ?? 0) > 0 ? `+${settings.warmth}` : settings.warmth ?? 0}%
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <span className="w-20 shrink-0 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+              Weich ↔ Klar
+            </span>
+            <input
+              type="range"
+              min={-100}
+              max={100}
+              step={5}
+              aria-label="Weichheit und Klarheit"
+              value={settings.clarity ?? 0}
+              onChange={(e) => onUpdateFineTune({ clarity: Number(e.target.value) })}
+              className="flex-1 accent-[#f0324b]"
+            />
+            <span className="w-10 text-right tabular-nums text-[11px]">
+              {(settings.clarity ?? 0) > 0 ? `+${settings.clarity}` : settings.clarity ?? 0}%
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <span className="w-20 shrink-0 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+              Lautstärke
+            </span>
+            <input
+              type="range"
+              min={50}
+              max={200}
+              step={5}
+              aria-label="Stimm-Lautstärke"
+              value={Math.round((settings.voiceVolume ?? 1) * 100)}
+              onChange={(e) => onUpdateFineTune({ voiceVolume: Number(e.target.value) / 100 })}
+              className="flex-1 accent-[#2c9c90]"
+            />
+            <span className="w-10 text-right tabular-nums text-[11px]">
+              {Math.round((settings.voiceVolume ?? 1) * 100)}%
+            </span>
+          </div>
+        </div>
+      )}
     </section>
   );
 };

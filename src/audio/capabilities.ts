@@ -62,6 +62,37 @@ export async function detectM4AExportSupport(): Promise<boolean> {
   }
 }
 
+export async function detectMP4VideoExportSupport(): Promise<boolean> {
+  if (
+    typeof window === 'undefined' ||
+    typeof VideoEncoder === 'undefined' ||
+    typeof AudioEncoder === 'undefined' ||
+    typeof VideoFrame === 'undefined'
+  ) {
+    return false;
+  }
+  try {
+    const [audioSup, videoSup] = await Promise.all([
+      AudioEncoder.isConfigSupported({
+        codec: 'mp4a.40.2',
+        sampleRate: 44100,
+        numberOfChannels: 1,
+        bitrate: 128000,
+      }),
+      VideoEncoder.isConfigSupported({
+        codec: 'avc1.42001f',
+        width: 720,
+        height: 1280,
+        bitrate: 250000,
+        framerate: 2,
+      }),
+    ]);
+    return Boolean(audioSup.supported && videoSup.supported);
+  } catch {
+    return false;
+  }
+}
+
 export function getAudioContextConstructor(): typeof AudioContext | null {
   if (typeof window === 'undefined') return null;
   const w = window as unknown as {
@@ -76,7 +107,10 @@ export async function detectBrowserCapabilities(): Promise<BrowserCapabilities> 
   const isIOS = /iPad|iPhone|iPod/.test(ua) || (ua.includes('Mac') && 'ontouchend' in document);
   const isSafari = /^((?!chrome|android).)*safari/i.test(ua);
 
-  const supportsM4AExport = await detectM4AExportSupport();
+  const [supportsM4AExport, supportsMP4VideoExport] = await Promise.all([
+    detectM4AExportSupport(),
+    detectMP4VideoExportSupport(),
+  ]);
 
   return {
     hasMediaDevices: Boolean(typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia),
@@ -85,6 +119,7 @@ export async function detectBrowserCapabilities(): Promise<BrowserCapabilities> 
     preferredRecordMimeType: detectBestRecordMimeType(),
     canShareFiles: detectCanShareFiles(),
     supportsM4AExport,
+    supportsMP4VideoExport,
     isIOS,
     isSafari,
   };

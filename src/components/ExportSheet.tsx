@@ -9,10 +9,13 @@ import {
   AlertCircle,
   Play,
   Square,
+  Music,
+  Film,
 } from 'lucide-react';
 import {
   VOICE_PRESET_INFO,
   type AudioClip,
+  type BackgroundMusic,
   type BrowserCapabilities,
   type ExportFormat,
   type Project,
@@ -30,6 +33,7 @@ import { formatTimeCentis, sanitizeFilename } from '../utils/format';
 interface ExportSheetProps {
   project: Project;
   clips: AudioClip[];
+  music: BackgroundMusic | null;
   totalDuration: number;
   bufferCache: Map<string, AudioBuffer>;
   capabilities: BrowserCapabilities;
@@ -40,13 +44,15 @@ interface ExportSheetProps {
 export const ExportSheet: React.FC<ExportSheetProps> = ({
   project,
   clips,
+  music,
   totalDuration,
   bufferCache,
   capabilities,
   onRenameProject,
   onClose,
 }) => {
-  const [format, setFormat] = useState<ExportFormat>('wav');
+  // MP3 as convenient default (includes active voice sound + music mix!)
+  const [format, setFormat] = useState<ExportFormat>('mp3');
   const [exportTitle, setExportTitle] = useState(project.name);
   const [isExporting, setIsExporting] = useState(false);
   const [isPreviewLoading, setIsPreviewLoading] = useState(false);
@@ -67,7 +73,7 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
       try {
         previewSourceRef.current.stop();
       } catch {
-        // already stopped
+        // ignore
       }
       try {
         previewSourceRef.current.disconnect();
@@ -93,22 +99,21 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
   if (project.audioSettings.voicePreset && project.audioSettings.voicePreset !== 'original') {
     activeEnhancements.push(VOICE_PRESET_INFO[project.audioSettings.voicePreset].shortLabel);
   }
-  if (project.audioSettings.noiseReduction) activeEnhancements.push('Geräuschfilter');
+  if (project.audioSettings.noiseReduction) activeEnhancements.push('Rauschfilter');
   if (project.audioSettings.normalizeLoudness) activeEnhancements.push('Normalisierung');
-  if (project.audioSettings.trimSilence) activeEnhancements.push('Stille entfernen');
+  if (project.audioSettings.trimSilence) activeEnhancements.push('Stille weg');
+  if (music && music.volume > 0.001) {
+    activeEnhancements.push(`Musik ${Math.round(music.volume * 100)}%`);
+  }
 
   const getMergedPCM = async (): Promise<PCMData> => {
     if (cachedPcmRef.current) return cachedPcmRef.current;
-    const pcm = await mergeClipsToPCM(clips, bufferCache, project.audioSettings);
+    const pcm = await mergeClipsToPCM(clips, bufferCache, project.audioSettings, 44100, music);
     cachedPcmRef.current = pcm;
     setPreviewDuration(pcm.duration);
     return pcm;
   };
 
-  /**
-   * Plays the exact merged & processed PCM via Web Audio API.
-   * Unlocks AudioContext synchronously on tap so iOS Safari never blocks playback after async mixing.
-   */
   const handleTogglePreview = async () => {
     if (isPreviewPlaying) {
       stopPreview();
@@ -124,13 +129,10 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
         previewCtxRef.current = new Ctx();
       }
       const ctx = previewCtxRef.current;
-      // Resume synchronously inside user tap gesture for iOS Safari
       const resumePromise = ctx.state === 'suspended' ? ctx.resume() : Promise.resolve();
 
       const [pcm] = await Promise.all([getMergedPCM(), resumePromise]);
-      if (pcm.length === 0) {
-        throw new Error('Keine Audiodaten vorhanden.');
-      }
+      if (pcm.length === 0) throw new Error('Keine Audiodaten vorhanden.');
 
       const buffer = ctx.createBuffer(pcm.channels.length, pcm.length, pcm.sampleRate);
       for (let ch = 0; ch < pcm.channels.length; ch++) {
@@ -194,8 +196,6 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
         );
       }
     } catch (err) {
-      // On iOS Safari, navigator.share can expire if slow MP3 encoding ran on first tap.
-      // Because result is now cached, a single second tap opens the Share Sheet instantaneously!
       if (err instanceof DOMException && err.name === 'NotAllowedError' && lastResultRef.current) {
         setReadyToShareRetry(true);
         setStatusMessage(
@@ -232,26 +232,36 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
     subtitle: string;
     supported: boolean;
     badge?: string;
+    isVideo?: boolean;
   }> = [
     {
-      id: 'wav',
-      label: 'WAV',
-      subtitle: 'Verlustfreie Studioqualität · funktioniert auf jedem iPhone & in jeder Schnitt-App',
+      id: 'mp3',
+      label: 'MP3 Audio',
+      subtitle: 'Kompakt (192 kbps) inkl. Stimm-Klang & Musik · ideal für CapCut, Reels & Teilen',
       supported: true,
-      badge: 'Empfohlen',
+      badge: 'Standard',
     },
     {
-      id: 'mp3',
-      label: 'MP3',
-      subtitle: 'Kompakte Dateigröße (192 kbps) · ideal zum schnellen Teilen',
+      id: 'wav',
+      label: 'WAV Audio',
+      subtitle: 'Verlustfreie Studioqualität · funktioniert auf jedem Gerät & in jedem Schnittprogramm',
       supported: true,
+    },
+    {
+      id: 'mp4',
+      label: 'MP4 Video (Schwarzes Bild)',
+      subtitle: capabilities.supportsMP4VideoExport
+        ? '9:16 Hochformat mit schwarzem Hintergrund + dein fertiges Audio · direkt für TikTok/Fotos'
+        : 'Von diesem Browser nicht nativ unterstützt (WebCodecs fehlt) – bitte MP3 oder WAV nutzen',
+      supported: capabilities.supportsMP4VideoExport,
+      isVideo: true,
     },
     {
       id: 'm4a',
-      label: 'M4A (AAC)',
+      label: 'M4A Audio (AAC)',
       subtitle: capabilities.supportsM4AExport
-        ? 'Apple-Audioformat (AAC) · kleine Datei, gute Qualität'
-        : 'Von diesem Browser nicht nativ unterstützt – bitte WAV oder MP3 nutzen',
+        ? 'Apple-Audioformat (AAC) · sehr kleine Datei, gute Qualität'
+        : 'Von diesem Browser nicht nativ unterstützt – bitte MP3 oder WAV nutzen',
       supported: capabilities.supportsM4AExport,
     },
   ];
@@ -277,10 +287,11 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
       >
         <div className="mb-4 flex items-center justify-between">
           <div>
-            <h2 className="m-0 text-lg font-bold">Audio exportieren</h2>
+            <h2 className="m-0 text-lg font-bold">Exportieren</h2>
             <p className="m-0 mt-0.5 text-xs tabular-nums" style={{ color: 'var(--text-secondary)' }}>
               {clips.length} {clips.length === 1 ? 'Abschnitt' : 'Abschnitte'} ·{' '}
-              {formatTimeCentis(shownDuration)} · ohne Pausen zusammengefügt
+              {formatTimeCentis(shownDuration)}
+              {music ? ' · inkl. Musik' : ''}
             </p>
           </div>
           <button
@@ -295,7 +306,7 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
           </button>
         </div>
 
-        {/* Editable Filename / Project Name */}
+        {/* Editable Filename */}
         <div className="mb-3">
           <label
             htmlFor="export-filename-input"
@@ -334,7 +345,7 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
           </div>
         </div>
 
-        {/* Final Mix Preview button */}
+        {/* Final Mix Preview */}
         <div
           className="mb-3 flex items-center justify-between gap-2 rounded-2xl border px-3 py-2.5"
           style={{
@@ -347,10 +358,11 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
             <div className="truncate text-[11px]" style={{ color: 'var(--text-secondary)' }}>
               {activeEnhancements.length > 0 ? (
                 <span className="inline-flex items-center gap-1" style={{ color: 'var(--clip-teal-border)' }}>
-                  <Sparkles size={11} /> {activeEnhancements.join(' · ')}
+                  {music ? <Music size={11} /> : <Sparkles size={11} />}
+                  {activeEnhancements.join(' · ')}
                 </span>
               ) : (
-                'Exakt so klingt deine exportierte Audiodatei'
+                'Exakt so klingt deine exportierte Datei'
               )}
             </div>
           </div>
@@ -384,6 +396,7 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
               <button
                 key={opt.id}
                 type="button"
+                data-testid={`export-format-${opt.id}`}
                 disabled={!opt.supported || isExporting}
                 onClick={() => {
                   setFormat(opt.id);
@@ -398,7 +411,8 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
                 }}
               >
                 <div className="pr-2">
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-1.5">
+                    {opt.isVideo && <Film size={14} style={{ color: 'var(--accent-red)' }} />}
                     <span className="text-sm font-semibold">{opt.label}</span>
                     {opt.badge && (
                       <span

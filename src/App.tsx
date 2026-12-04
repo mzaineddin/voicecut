@@ -10,13 +10,15 @@ import {
   FileText,
   AlertTriangle,
   X,
-  Sparkles,
   Loader2,
+  Upload,
 } from 'lucide-react';
 import {
   getClipEffectiveDuration,
   VOICE_PRESET_INFO,
   type AudioClip,
+  type AudioEnhancementSettings,
+  type BackgroundMusic,
   type BrowserCapabilities,
   type Project,
   type ThemeMode,
@@ -25,35 +27,33 @@ import {
 import {
   createDefaultProject,
   deleteProject,
+  deleteProjectMusic,
   duplicateProject,
   ensureInitialProject,
   getProject,
   getProjectClips,
+  getProjectMusic,
   listProjects,
   removeClipAndUpdateProject,
   renameProject,
   saveClip,
   saveClipAndUpdateProject,
+  saveMultipleClipsAndProject,
   saveProject,
+  saveProjectMusic,
   setLastProjectId,
 } from './storage/db';
 import { detectBrowserCapabilities } from './audio/capabilities';
-import {
-  decodeBlobToAudioBuffer,
-  extractWaveformPeaks,
-} from './audio/processor';
-import {
-  translateMicError,
-  VoiceRecorder,
-  type RecordingResult,
-} from './audio/recorder';
+import { decodeBlobToAudioBuffer, extractWaveformPeaks } from './audio/processor';
+import { translateMicError, VoiceRecorder, type RecordingResult } from './audio/recorder';
 import { TimelinePlayer } from './audio/player';
 import { createId, formatTimeCentis, formatTimeShort } from './utils/format';
 import { ScreenWakeLock, triggerHaptic } from './utils/device';
 import { TeleprompterCard } from './components/TeleprompterCard';
-import { AudioTimeline } from './components/AudioTimeline';
+import { AudioTimeline, type AudioTimelineHandle } from './components/AudioTimeline';
 import { QuickSoundBar } from './components/QuickSoundBar';
 import { ClipActionBar } from './components/ClipActionBar';
+import { MusicControlsBar } from './components/MusicControlsBar';
 import { ExportSheet } from './components/ExportSheet';
 import { SettingsSheet } from './components/SettingsSheet';
 import { ProjectsView } from './components/ProjectsView';
@@ -78,15 +78,14 @@ export default function App() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [project, setProject] = useState<Project | null>(null);
   const [clips, setClips] = useState<AudioClip[]>([]);
+  const [music, setMusic] = useState<BackgroundMusic | null>(null);
 
   const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
+  const [musicSelected, setMusicSelected] = useState(false);
   const [replacingClipId, setReplacingClipId] = useState<string | null>(null);
 
   const [isRecording, setIsRecording] = useState(false);
   const [isProcessingClip, setIsProcessingClip] = useState(false);
-  const [liveElapsed, setLiveElapsed] = useState(0);
-  const [liveLevel, setLiveLevel] = useState(0);
-  const [livePeaks, setLivePeaks] = useState<number[]>([]);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [isPreparingPlay, setIsPreparingPlay] = useState(false);
@@ -109,9 +108,17 @@ export default function App() {
     preferredRecordMimeType: '',
     canShareFiles: false,
     supportsM4AExport: false,
+    supportsMP4VideoExport: false,
     isIOS: false,
     isSafari: false,
   });
+
+  // High-frequency 60fps DOM refs (bypass React re-render loop for silky mobile smoothness!)
+  const timelineRef = useRef<AudioTimelineHandle | null>(null);
+  const timerElRef = useRef<HTMLDivElement | null>(null);
+  const micMeterBarRef = useRef<HTMLDivElement | null>(null);
+  const importVoiceInputRef = useRef<HTMLInputElement | null>(null);
+  const importMusicInputRef = useRef<HTMLInputElement | null>(null);
 
   const recorderRef = useRef<VoiceRecorder | null>(null);
   const playerRef = useRef<TimelinePlayer | null>(null);
@@ -120,12 +127,17 @@ export default function App() {
   const pressStartMsRef = useRef<number | null>(null);
   const pressStartedRecordingRef = useRef(false);
   const lastPointerDownAtRef = useRef(0);
+
   const projectRef = useRef<Project | null>(null);
   const clipsRef = useRef<AudioClip[]>([]);
+  const musicRef = useRef<BackgroundMusic | null>(null);
   const replacingClipIdRef = useRef<string | null>(null);
+  const savedTotalDurationRef = useRef(0);
+  const livePlayheadRef = useRef(0);
 
   projectRef.current = project;
   clipsRef.current = clips;
+  musicRef.current = music;
   replacingClipIdRef.current = replacingClipId;
 
   const showToast = useCallback((msg: string, durationMs = 2600, keepUndoRestore = false) => {
@@ -143,7 +155,7 @@ export default function App() {
     }, durationMs);
   }, []);
 
-  // Apply theme to <html> and theme-color meta tag
+  // Apply theme
   useEffect(() => {
     const html = document.documentElement;
     if (theme === 'light') {
@@ -168,6 +180,12 @@ export default function App() {
     const all = await listProjects();
     setProjects(all);
   }, []);
+
+  const savedTotalDuration = useMemo(
+    () => clips.reduce((sum, clip) => sum + getClipEffectiveDuration(clip), 0),
+    [clips],
+  );
+  savedTotalDurationRef.current = savedTotalDuration;
 
   // Finalize a recorded audio blob -> decode -> extract waveform -> save to IndexedDB
   const finalizeRecordingResult = useCallback(
@@ -195,7 +213,7 @@ export default function App() {
             peaks = extractWaveformPeaks(decodedBuffer);
           }
         } catch {
-          // Keep approxDuration and livePeaks if decoding fails on unusual browser blob
+          // Keep approxDuration and livePeaks
         }
 
         const newClip: AudioClip = {
@@ -237,6 +255,7 @@ export default function App() {
         setProject(savedProject);
 
         const nextTotal = nextClips.reduce((sum, c) => sum + getClipEffectiveDuration(c), 0);
+        livePlayheadRef.current = nextTotal;
         setPlayheadTime(nextTotal);
         void refreshProjectList();
 
@@ -251,23 +270,31 @@ export default function App() {
         );
       } finally {
         setIsProcessingClip(false);
-        setLiveElapsed(0);
-        setLiveLevel(0);
-        setLivePeaks([]);
+        if (micMeterBarRef.current) micMeterBarRef.current.style.width = '0%';
       }
     },
     [refreshProjectList, showToast],
   );
 
-  // Initialize DB, capabilities, recorder, and player once on mount
+  // Initialize DB, capabilities, 60fps ref-driven recorder & player once on mount
   useEffect(() => {
     let active = true;
 
     const recorder = new VoiceRecorder({
-      onLiveUpdate: ({ elapsed, level, peaks }) => {
-        setLiveElapsed(elapsed);
-        setLiveLevel(level);
-        setLivePeaks([...peaks]);
+      onLiveUpdate: ({ elapsed, level }) => {
+        // Direct 60fps DOM/Canvas updates — ZERO React state re-renders!
+        timelineRef.current?.syncLiveRecording(elapsed, level);
+        if (timerElRef.current) {
+          const total = replacingClipIdRef.current
+            ? elapsed
+            : savedTotalDurationRef.current + elapsed;
+          timerElRef.current.textContent = formatTimeCentis(total);
+        }
+        if (micMeterBarRef.current) {
+          micMeterBarRef.current.style.width = `${Math.min(100, Math.round(level * 100))}%`;
+          micMeterBarRef.current.style.backgroundColor =
+            level > 0.85 ? 'var(--accent-red)' : 'var(--clip-teal-border)';
+        }
       },
       onInterrupted: (result, reason) => {
         setIsRecording(false);
@@ -282,9 +309,25 @@ export default function App() {
     wakeLockRef.current = new ScreenWakeLock();
 
     const player = new TimelinePlayer({
-      onTimeUpdate: (t) => setPlayheadTime(t),
-      onStateChange: (playing) => setIsPlaying(playing),
-      onEnded: () => setIsPlaying(false),
+      onTimeUpdate: (t) => {
+        // Direct 60fps DOM scroll & timer text update — ZERO React state re-renders!
+        livePlayheadRef.current = t;
+        timelineRef.current?.syncPlayheadPosition(t);
+        if (timerElRef.current) {
+          timerElRef.current.textContent = formatTimeCentis(t);
+        }
+      },
+      onStateChange: (playing) => {
+        setIsPlaying(playing);
+        if (!playing) {
+          // Commit exact final playhead position back to React state when stopped/finished
+          setPlayheadTime(livePlayheadRef.current);
+        }
+      },
+      onEnded: () => {
+        setIsPlaying(false);
+        setPlayheadTime(livePlayheadRef.current);
+      },
     });
     playerRef.current = player;
 
@@ -299,8 +342,10 @@ export default function App() {
         setCapabilities(caps);
         setProject(initial.project);
         setClips(initial.clips);
+        setMusic(initial.music);
         setProjects(allProjects);
         const total = initial.clips.reduce((s, c) => s + getClipEffectiveDuration(c), 0);
+        livePlayheadRef.current = total;
         setPlayheadTime(total);
       } catch (err) {
         if (!active) return;
@@ -322,11 +367,6 @@ export default function App() {
     };
   }, [finalizeRecordingResult]);
 
-  const savedTotalDuration = useMemo(
-    () => clips.reduce((sum, clip) => sum + getClipEffectiveDuration(clip), 0),
-    [clips],
-  );
-
   const isScrubbedMidTimeline =
     !isRecording &&
     !isPlaying &&
@@ -334,18 +374,28 @@ export default function App() {
     savedTotalDuration > 0.25 &&
     playheadTime < savedTotalDuration - 0.12;
 
-  const displayedTotalDuration =
-    isRecording && !replacingClipId
-      ? savedTotalDuration + liveElapsed
-      : isPlaying || isScrubbedMidTimeline
-        ? playheadTime
-        : savedTotalDuration;
+  const displayedTotalDuration = isPlaying || isScrubbedMidTimeline ? playheadTime : savedTotalDuration;
 
   const selectedClipIndex = useMemo(
     () => (selectedClipId ? clips.findIndex((c) => c.id === selectedClipId) : -1),
     [clips, selectedClipId],
   );
   const selectedClip = selectedClipIndex >= 0 ? clips[selectedClipIndex] : null;
+
+  // Check whether the white playhead line sits cleanly inside a clip so "✂️ Teilen" can split it!
+  const splitTarget = useMemo(() => {
+    if (isRecording || clips.length === 0) return null;
+    let cursor = 0;
+    for (let i = 0; i < clips.length; i++) {
+      const dur = getClipEffectiveDuration(clips[i]);
+      const end = cursor + dur;
+      if (playheadTime > cursor + 0.18 && playheadTime < end - 0.18) {
+        return { clipIndex: i, offsetInClip: playheadTime - cursor };
+      }
+      cursor = end;
+    }
+    return null;
+  }, [clips, playheadTime, isRecording]);
 
   // Update project metadata and auto-save to IndexedDB
   const handleUpdateProject = useCallback(
@@ -361,6 +411,181 @@ export default function App() {
     },
     [refreshProjectList],
   );
+
+  // Import external audio file as a Voice Clip on Spur 1!
+  const handleImportVoiceFile = useCallback(
+    async (file: File | undefined) => {
+      if (!file || !project || isRecording) return;
+      setErrorBanner(null);
+      setIsProcessingClip(true);
+      try {
+        const ctx = await playerRef.current?.ensureContext();
+        const decoded = await decodeBlobToAudioBuffer(file, ctx);
+        const duration = decoded.duration;
+        if (!Number.isFinite(duration) || duration <= 0.05) {
+          throw new Error('Die Audiodatei ist zu kurz oder beschädigt.');
+        }
+        const peaks = extractWaveformPeaks(decoded);
+        const cleanLabel = file.name.replace(/\.[^.]+$/, '').slice(0, 32);
+
+        const newClip: AudioClip = {
+          id: createId('clip'),
+          projectId: project.id,
+          blob: file,
+          mimeType: file.type || 'audio/mpeg',
+          duration,
+          trimStart: 0,
+          trimEnd: duration,
+          peaks,
+          createdAt: Date.now(),
+          label: cleanLabel,
+        };
+
+        playerRef.current?.cacheBuffer(newClip.id, decoded);
+        const nextClips = [...clips, newClip];
+        const savedProject = await saveClipAndUpdateProject(project, newClip, nextClips);
+        setClips(nextClips);
+        setProject(savedProject);
+        const nextTotal = nextClips.reduce((s, c) => s + getClipEffectiveDuration(c), 0);
+        livePlayheadRef.current = nextTotal;
+        setPlayheadTime(nextTotal);
+        void refreshProjectList();
+        showToast(`Importiert: ${cleanLabel}`);
+      } catch (err) {
+        setErrorBanner(
+          err instanceof Error
+            ? `Import fehlgeschlagen: ${err.message}`
+            : 'Audiodatei konnte nicht importiert werden.',
+        );
+      } finally {
+        setIsProcessingClip(false);
+        if (importVoiceInputRef.current) importVoiceInputRef.current.value = '';
+      }
+    },
+    [project, isRecording, clips, refreshProjectList, showToast],
+  );
+
+  // Import Background Music Track on Spur 2!
+  const handleImportMusicFile = useCallback(
+    async (file: File | undefined) => {
+      if (!file || !project || isRecording) return;
+      setErrorBanner(null);
+      setIsProcessingClip(true);
+      try {
+        playerRef.current?.stop();
+        const ctx = await playerRef.current?.ensureContext();
+        const decoded = await decodeBlobToAudioBuffer(file, ctx);
+        const duration = decoded.duration;
+        if (!Number.isFinite(duration) || duration <= 0.1) {
+          throw new Error('Musikdatei konnte nicht gelesen werden.');
+        }
+
+        const cleanName = file.name.replace(/\.[^.]+$/, '').slice(0, 40) || 'Hintergrundmusik';
+        const track: BackgroundMusic = {
+          id: createId('mus'),
+          projectId: project.id,
+          name: cleanName,
+          blob: file,
+          mimeType: file.type || 'audio/mpeg',
+          duration,
+          volume: music?.volume ?? 0.22,
+          ducking: music?.ducking ?? true,
+          fadeOut: music?.fadeOut ?? true,
+          startOffset: 0,
+          peaks: extractWaveformPeaks(decoded, undefined, 8),
+        };
+
+        if (music) playerRef.current?.evictBuffer(music.id);
+        playerRef.current?.cacheBuffer(track.id, decoded);
+        await saveProjectMusic(track);
+        setMusic(track);
+        setSelectedClipId(null);
+        setMusicSelected(true);
+        showToast(`Musik hinzugefügt: ${cleanName}`);
+      } catch (err) {
+        setErrorBanner(
+          err instanceof Error
+            ? `Musik konnte nicht geladen werden: ${err.message}`
+            : 'Musikdatei konnte nicht geladen werden.',
+        );
+      } finally {
+        setIsProcessingClip(false);
+        if (importMusicInputRef.current) importMusicInputRef.current.value = '';
+      }
+    },
+    [project, isRecording, music, showToast],
+  );
+
+  const handleUpdateMusic = useCallback(
+    (patch: Partial<BackgroundMusic>) => {
+      setMusic((prev) => {
+        if (!prev) return prev;
+        const next: BackgroundMusic = { ...prev, ...patch };
+        if (patch.volume !== undefined) {
+          const liveGain = next.ducking ? next.volume * 0.65 : next.volume;
+          playerRef.current?.setLiveMusicVolume(liveGain);
+        }
+        void saveProjectMusic(next);
+        return next;
+      });
+    },
+    [],
+  );
+
+  const handleRemoveMusic = useCallback(async () => {
+    if (!project || !music) return;
+    playerRef.current?.stop();
+    playerRef.current?.evictBuffer(music.id);
+    await deleteProjectMusic(project.id);
+    setMusic(null);
+    setMusicSelected(false);
+    showToast('Musik entfernt');
+  }, [project, music, showToast]);
+
+  // CapCut-style Split Clip at White Playhead Line!
+  const handleSplitAtPlayhead = useCallback(async () => {
+    if (!splitTarget || !project || isRecording) return;
+    playerRef.current?.stop();
+    triggerHaptic(14);
+
+    const { clipIndex, offsetInClip } = splitTarget;
+    const target = clips[clipIndex];
+    const splitPoint = Number((target.trimStart + offsetInClip).toFixed(3));
+
+    const leftClip: AudioClip = {
+      ...target,
+      trimEnd: splitPoint,
+    };
+    const rightClip: AudioClip = {
+      ...target,
+      id: createId('clip'),
+      trimStart: splitPoint,
+      trimEnd: target.trimEnd,
+      peaks: [...target.peaks],
+      createdAt: Date.now(),
+    };
+
+    // Share decoded buffer in cache so playback is instant
+    const existingBuf = playerRef.current?.getCache().get(target.id);
+    if (existingBuf) {
+      playerRef.current?.cacheBuffer(rightClip.id, existingBuf);
+    }
+
+    const nextClips = [...clips];
+    nextClips.splice(clipIndex, 1, leftClip, rightClip);
+
+    const savedProject = await saveMultipleClipsAndProject(
+      project,
+      [leftClip, rightClip],
+      nextClips,
+    );
+    setClips(nextClips);
+    setProject(savedProject);
+    setSelectedClipId(rightClip.id);
+    setMusicSelected(false);
+    void refreshProjectList();
+    showToast('Abschnitt geteilt');
+  }, [splitTarget, project, isRecording, clips, refreshProjectList, showToast]);
 
   // Start / Stop recording
   const handleToggleRecord = useCallback(async () => {
@@ -385,15 +610,13 @@ export default function App() {
       return;
     }
 
-    // Stop playback before starting a new recording
     playerRef.current?.stop();
     setLastRemovedClip(null);
+    setMusicSelected(false);
+    timelineRef.current?.resetLiveRecording();
     triggerHaptic(16);
 
     try {
-      setLiveElapsed(0);
-      setLiveLevel(0);
-      setLivePeaks([]);
       await recorder.start({
         noiseSuppression: project.audioSettings.noiseReduction,
       });
@@ -406,10 +629,7 @@ export default function App() {
     }
   }, [isProcessingClip, project, isRecording, finalizeRecordingResult, replacingClipId]);
 
-  // Hybrid Tap-OR-Hold support (100% inside direct iOS Safari user gesture!):
-  // - Pressing down starts (or stops) immediately with 0ms lag.
-  // - Quick tap (< 450ms) stays recording until the next tap.
-  // - Press & hold (>= 450ms) stops automatically as soon as you lift your thumb.
+  // Hybrid Tap-OR-Hold Record Button (100% iOS gesture-safe!)
   const handleRecordPointerDown = useCallback(() => {
     if (isProcessingClip || !project) return;
     lastPointerDownAtRef.current = performance.now();
@@ -446,7 +666,6 @@ export default function App() {
     if (performance.now() - lastPointerDownAtRef.current < 600) {
       return;
     }
-    // Keyboard activation (Enter / Space)
     void handleToggleRecord();
   }, [handleToggleRecord]);
 
@@ -463,12 +682,13 @@ export default function App() {
     setProject(savedProject);
     setLastRemovedClip(null);
     const nextTotal = nextClips.reduce((sum, c) => sum + getClipEffectiveDuration(c), 0);
+    livePlayheadRef.current = nextTotal;
     setPlayheadTime(nextTotal);
     void refreshProjectList();
     showToast('Abschnitt wiederhergestellt', 2000);
   }, [lastRemovedClip, project, isRecording, clips, refreshProjectList, showToast]);
 
-  // 1-Click Undo Last Clip (with 5-second restore safety net in toast)
+  // 1-Click Undo Last Clip
   const handleUndoLastClip = useCallback(async () => {
     if (isRecording || isProcessingClip || !project || clips.length === 0) return;
     playerRef.current?.stop();
@@ -487,6 +707,7 @@ export default function App() {
     setProject(updatedProject);
     setLastRemovedClip({ clip: lastClip, index: removedIndex });
     const nextTotal = remaining.reduce((sum, c) => sum + getClipEffectiveDuration(c), 0);
+    livePlayheadRef.current = nextTotal;
     setPlayheadTime(nextTotal);
     void refreshProjectList();
     showToast('Letzter Abschnitt entfernt', 5000, true);
@@ -508,13 +729,14 @@ export default function App() {
       const nextSettings = { ...project.audioSettings, voicePreset: preset };
       handleUpdateProject({ audioSettings: nextSettings });
       if (isPlaying && clips.length > 0) {
-        const startAt = playheadTime >= savedTotalDuration - 0.12 ? 0 : playheadTime;
-        void playerRef.current?.playTimeline(clips, startAt, nextSettings);
+        const startAt =
+          livePlayheadRef.current >= savedTotalDuration - 0.12 ? 0 : livePlayheadRef.current;
+        void playerRef.current?.playTimeline(clips, startAt, nextSettings, musicRef.current);
       } else if (clips.length > 0) {
         showToast(`Klang: ${VOICE_PRESET_INFO[preset].label}`, 1600);
       }
     },
-    [project, handleUpdateProject, isPlaying, clips, playheadTime, savedTotalDuration, showToast],
+    [project, handleUpdateProject, isPlaying, clips, savedTotalDuration, showToast],
   );
 
   const handleToggleQuickAudio = useCallback(
@@ -524,8 +746,9 @@ export default function App() {
       const nextSettings = { ...project.audioSettings, [key]: nextVal };
       handleUpdateProject({ audioSettings: nextSettings });
       if (isPlaying && clips.length > 0 && (key === 'noiseReduction' || key === 'normalizeLoudness')) {
-        const startAt = playheadTime >= savedTotalDuration - 0.12 ? 0 : playheadTime;
-        void playerRef.current?.playTimeline(clips, startAt, nextSettings);
+        const startAt =
+          livePlayheadRef.current >= savedTotalDuration - 0.12 ? 0 : livePlayheadRef.current;
+        void playerRef.current?.playTimeline(clips, startAt, nextSettings, musicRef.current);
       } else {
         const label =
           key === 'noiseReduction'
@@ -536,10 +759,19 @@ export default function App() {
         showToast(`${label}: ${nextVal ? 'An' : 'Aus'}`, 1600);
       }
     },
-    [project, handleUpdateProject, isPlaying, clips, playheadTime, savedTotalDuration, showToast],
+    [project, handleUpdateProject, isPlaying, clips, savedTotalDuration, showToast],
   );
 
-  // Play / Stop entire timeline gaplessly starting from the centered white playhead line!
+  const handleUpdateFineTune = useCallback(
+    (patch: Partial<Pick<AudioEnhancementSettings, 'warmth' | 'clarity' | 'voiceVolume'>>) => {
+      if (!project) return;
+      const nextSettings = { ...project.audioSettings, ...patch };
+      handleUpdateProject({ audioSettings: nextSettings });
+    },
+    [project, handleUpdateProject],
+  );
+
+  // Play / Stop 2-Track Timeline (Voice + Music) starting at the white playhead line!
   const handleTogglePlayAll = useCallback(async () => {
     if (isRecording || isPreparingPlay || clips.length === 0) return;
     setErrorBanner(null);
@@ -554,19 +786,28 @@ export default function App() {
 
     setIsPreparingPlay(true);
     try {
-      // Starts right at the white playhead line (wraps to 0 only when already at the very end)
       const startAt = playheadTime >= savedTotalDuration - 0.12 ? 0 : Math.max(0, playheadTime);
-      await player.playTimeline(clips, startAt, project?.audioSettings);
+      await player.playTimeline(clips, startAt, project?.audioSettings, music);
     } catch (err) {
       setErrorBanner(
-        err instanceof Error ? `Wiedergabe fehlgeschlagen: ${err.message}` : 'Wiedergabe fehlgeschlagen.',
+        err instanceof Error
+          ? `Wiedergabe fehlgeschlagen: ${err.message}`
+          : 'Wiedergabe fehlgeschlagen.',
       );
     } finally {
       setIsPreparingPlay(false);
     }
-  }, [isRecording, isPreparingPlay, clips, isPlaying, playheadTime, savedTotalDuration, project?.audioSettings]);
+  }, [
+    isRecording,
+    isPreparingPlay,
+    clips,
+    isPlaying,
+    playheadTime,
+    savedTotalDuration,
+    project?.audioSettings,
+    music,
+  ]);
 
-  // Play only selected clip
   const handlePlaySelectedClip = useCallback(async () => {
     if (!selectedClip || isRecording) return;
     const player = playerRef.current;
@@ -581,12 +822,13 @@ export default function App() {
       await player.playSingleClip(selectedClip, clipStart, project?.audioSettings);
     } catch (err) {
       setErrorBanner(
-        err instanceof Error ? `Wiedergabe fehlgeschlagen: ${err.message}` : 'Wiedergabe fehlgeschlagen.',
+        err instanceof Error
+          ? `Wiedergabe fehlgeschlagen: ${err.message}`
+          : 'Wiedergabe fehlgeschlagen.',
       );
     }
   }, [selectedClip, selectedClipIndex, clips, isRecording, project?.audioSettings]);
 
-  // Delete specific selected clip
   const handleDeleteSelectedClip = useCallback(async () => {
     if (!selectedClip || !project || isRecording) return;
     playerRef.current?.stop();
@@ -601,12 +843,23 @@ export default function App() {
     setProject(updatedProject);
     setLastRemovedClip({ clip: selectedClip, index: selectedClipIndex });
     const nextTotal = remaining.reduce((sum, c) => sum + getClipEffectiveDuration(c), 0);
-    setPlayheadTime(Math.min(playheadTime, nextTotal));
+    const clamped = Math.min(playheadTime, nextTotal);
+    livePlayheadRef.current = clamped;
+    setPlayheadTime(clamped);
     void refreshProjectList();
     showToast('Abschnitt gelöscht', 5000, true);
-  }, [selectedClip, selectedClipIndex, project, isRecording, clips, replacingClipId, playheadTime, refreshProjectList, showToast]);
+  }, [
+    selectedClip,
+    selectedClipIndex,
+    project,
+    isRecording,
+    clips,
+    replacingClipId,
+    playheadTime,
+    refreshProjectList,
+    showToast,
+  ]);
 
-  // Reorder selected clip left / right
   const handleMoveSelectedClip = useCallback(
     async (direction: -1 | 1) => {
       if (!project || selectedClipIndex < 0 || isRecording) return;
@@ -629,7 +882,6 @@ export default function App() {
     [project, selectedClipIndex, isRecording, clips, refreshProjectList],
   );
 
-  // Trim selected clip start / end
   const handleTrimSelectedClip = useCallback(
     async (trimStart: number, trimEnd: number) => {
       if (!selectedClip || !project) return;
@@ -660,14 +912,20 @@ export default function App() {
     recorderRef.current?.releaseStream();
     const target = await getProject(projectId);
     if (!target) return;
-    const loadedClips = await getProjectClips(target);
+    const [loadedClips, loadedMusic] = await Promise.all([
+      getProjectClips(target),
+      getProjectMusic(target.id),
+    ]);
     playerRef.current?.clearCache();
     setProject(target);
     setClips(loadedClips);
+    setMusic(loadedMusic);
     setSelectedClipId(null);
+    setMusicSelected(false);
     setReplacingClipId(null);
     setLastProjectId(target.id);
     const total = loadedClips.reduce((sum, c) => sum + getClipEffectiveDuration(c), 0);
+    livePlayheadRef.current = total;
     setPlayheadTime(total);
     setView('recorder');
   }, []);
@@ -712,15 +970,20 @@ export default function App() {
       if (project?.id === projectId) {
         if (remaining.length > 0) {
           const next = remaining[0];
-          const nextClips = await getProjectClips(next);
+          const [nextClips, nextMusic] = await Promise.all([
+            getProjectClips(next),
+            getProjectMusic(next.id),
+          ]);
           setProject(next);
           setClips(nextClips);
+          setMusic(nextMusic);
           setLastProjectId(next.id);
         } else {
           const fresh = createDefaultProject('Neues Voiceover');
           await saveProject(fresh);
           setProject(fresh);
           setClips([]);
+          setMusic(null);
           setProjects([fresh]);
           setLastProjectId(fresh.id);
         }
@@ -755,14 +1018,33 @@ export default function App() {
   }
 
   const targetDiff =
-    project.targetDuration !== null ? displayedTotalDuration - project.targetDuration : null;
+    project.targetDuration !== null ? savedTotalDuration - project.targetDuration : null;
   const isOverTarget = targetDiff !== null && targetDiff > 0.5;
-  const isNearTarget = targetDiff !== null && targetDiff >= -2 && targetDiff <= 0.5 && displayedTotalDuration > 0;
+  const isNearTarget =
+    targetDiff !== null && targetDiff >= -2 && targetDiff <= 0.5 && savedTotalDuration > 0;
 
   return (
     <div className="safe-top safe-bottom mx-auto flex h-full w-full max-w-lg flex-col justify-between px-4">
+      {/* Hidden native file inputs for iPhone Audio Import & Music Import */}
+      <input
+        ref={importVoiceInputRef}
+        type="file"
+        accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.webm"
+        data-testid="import-voice-input"
+        className="hidden"
+        onChange={(e) => void handleImportVoiceFile(e.target.files?.[0])}
+      />
+      <input
+        ref={importMusicInputRef}
+        type="file"
+        accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.webm"
+        data-testid="import-music-input"
+        className="hidden"
+        onChange={(e) => void handleImportMusicFile(e.target.files?.[0])}
+      />
+
       {/* Top Bar */}
-      <header className="flex items-center justify-between py-2">
+      <header className="flex items-center justify-between py-1.5">
         <button
           type="button"
           data-testid="open-projects-btn"
@@ -790,28 +1072,24 @@ export default function App() {
           </div>
         </button>
 
-        <div className="flex items-center gap-1.5">
-          {(project.audioSettings.voicePreset !== 'original' ||
-            project.audioSettings.noiseReduction) && (
-            <button
-              type="button"
-              onClick={() => setShowSettings(true)}
-              disabled={isRecording}
-              aria-label="Aktive Klangeinstellungen"
-              className="flex h-8 items-center gap-1 rounded-full px-2.5 text-[11px] font-semibold transition-opacity disabled:opacity-40"
-              style={{
-                backgroundColor: 'rgba(31, 122, 112, 0.2)',
-                color: 'var(--clip-teal-border)',
-              }}
-            >
-              <Sparkles size={12} />
-              <span>
-                {project.audioSettings.voicePreset !== 'original'
-                  ? VOICE_PRESET_INFO[project.audioSettings.voicePreset].shortLabel
-                  : 'Filter'}
-              </span>
-            </button>
-          )}
+        <div className="flex items-center gap-1">
+          {/* Import Audio Clip Button */}
+          <button
+            type="button"
+            data-testid="import-audio-btn"
+            disabled={isRecording || isProcessingClip}
+            onClick={() => importVoiceInputRef.current?.click()}
+            aria-label="Audio importieren"
+            title="Audiodatei als Clip importieren"
+            className="flex h-9 items-center gap-1 rounded-xl px-2.5 text-xs font-medium transition-opacity disabled:opacity-40"
+            style={{
+              backgroundColor: 'var(--bg-card)',
+              color: 'var(--text-secondary)',
+            }}
+          >
+            <Upload size={14} />
+            <span>Import</span>
+          </button>
 
           {!project.teleprompterVisible && (
             <button
@@ -819,13 +1097,13 @@ export default function App() {
               onClick={() => handleUpdateProject({ teleprompterVisible: true })}
               aria-label="Teleprompter einblenden"
               title="Teleprompter einblenden"
-              className="flex h-10 items-center gap-1.5 rounded-xl px-2.5 text-xs font-medium transition-colors"
+              className="flex h-9 items-center gap-1 rounded-xl px-2.5 text-xs font-medium transition-colors"
               style={{
                 backgroundColor: 'var(--bg-card)',
                 color: 'var(--text-secondary)',
               }}
             >
-              <FileText size={16} />
+              <FileText size={15} />
               <span>Text</span>
             </button>
           )}
@@ -836,16 +1114,16 @@ export default function App() {
             onClick={() => setShowSettings(true)}
             disabled={isRecording}
             aria-label="Einstellungen öffnen"
-            className="flex h-10 w-10 items-center justify-center rounded-xl transition-opacity disabled:opacity-40"
+            className="flex h-9 w-9 items-center justify-center rounded-xl transition-opacity disabled:opacity-40"
             style={{ color: 'var(--text-secondary)' }}
           >
-            <Settings size={21} />
+            <Settings size={20} />
           </button>
         </div>
       </header>
 
       {/* Main Content Stack */}
-      <main className="flex flex-1 flex-col justify-between gap-3 overflow-y-auto py-1">
+      <main className="flex flex-1 flex-col justify-between gap-2 overflow-y-auto py-0.5">
         {/* Optional Teleprompter */}
         <TeleprompterCard
           project={project}
@@ -857,7 +1135,7 @@ export default function App() {
         {errorBanner && (
           <div
             role="alert"
-            className="flex items-start justify-between gap-2 rounded-2xl border px-3.5 py-2.5 text-xs"
+            className="flex items-start justify-between gap-2 rounded-2xl border px-3.5 py-2 text-xs"
             style={{
               backgroundColor: 'rgba(240, 50, 75, 0.12)',
               borderColor: 'rgba(240, 50, 75, 0.3)',
@@ -879,9 +1157,10 @@ export default function App() {
           </div>
         )}
 
-        {/* Center Duration Timer & Target Comparison */}
-        <section className="my-auto flex flex-col items-center py-1 text-center">
+        {/* Center Duration Timer (updated directly via ref at 60fps during record/play!) */}
+        <section className="my-auto flex flex-col items-center py-0.5 text-center">
           <div
+            ref={timerElRef}
             data-testid="duration-display"
             className="text-4xl font-bold tracking-tight tabular-nums sm:text-[42px]"
             style={{
@@ -893,7 +1172,7 @@ export default function App() {
 
           <div
             data-testid="clip-count-summary"
-            className="mt-1 flex flex-wrap items-center justify-center gap-1.5 text-xs font-medium tabular-nums"
+            className="mt-0.5 flex flex-wrap items-center justify-center gap-1.5 text-xs font-medium tabular-nums"
             style={{ color: 'var(--text-secondary)' }}
           >
             {isScrubbedMidTimeline && (
@@ -926,16 +1205,15 @@ export default function App() {
             )}
           </div>
 
-          {/* Target progress bar (subtle) */}
           {project.targetDuration !== null && project.targetDuration > 0 && (
             <div
-              className="mt-2 h-1 w-36 overflow-hidden rounded-full"
+              className="mt-1.5 h-1 w-36 overflow-hidden rounded-full"
               style={{ backgroundColor: 'var(--bg-elevated)' }}
             >
               <div
                 className="h-full rounded-full transition-all duration-150"
                 style={{
-                  width: `${Math.min(100, (displayedTotalDuration / project.targetDuration) * 100)}%`,
+                  width: `${Math.min(100, (savedTotalDuration / project.targetDuration) * 100)}%`,
                   backgroundColor: isOverTarget
                     ? 'var(--accent-red)'
                     : 'var(--clip-teal-border)',
@@ -944,10 +1222,13 @@ export default function App() {
             </div>
           )}
 
-          {/* Optional Microphone Level Meter */}
+          {/* Optional Microphone Level Meter (updated directly via ref at 60fps) */}
           {project.audioSettings.showMicLevel && (
-            <div className="mt-2.5 flex items-center gap-2">
-              <span className="text-[10px] uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
+            <div className="mt-2 flex items-center gap-2">
+              <span
+                className="text-[10px] uppercase tracking-wider"
+                style={{ color: 'var(--text-muted)' }}
+              >
                 Pegel
               </span>
               <div
@@ -955,39 +1236,44 @@ export default function App() {
                 style={{ backgroundColor: 'var(--bg-elevated)' }}
               >
                 <div
-                  className="h-full rounded-full transition-all duration-75"
-                  style={{
-                    width: `${isRecording ? Math.min(100, Math.round(liveLevel * 100)) : 0}%`,
-                    backgroundColor:
-                      liveLevel > 0.85 ? 'var(--accent-red)' : 'var(--clip-teal-border)',
-                  }}
+                  ref={micMeterBarRef}
+                  className="h-full rounded-full"
+                  style={{ width: '0%', backgroundColor: 'var(--clip-teal-border)' }}
                 />
               </div>
             </div>
           )}
         </section>
 
-        {/* Horizontal Audio Timeline */}
+        {/* 2-Track 60fps CapCut-Style Audio Timeline (Voice + Music) */}
         <section aria-label="Audio-Timeline" className="w-full">
           <AudioTimeline
+            ref={timelineRef}
             clips={clips}
+            music={music}
             selectedClipId={selectedClipId}
+            musicSelected={musicSelected}
             replacingClipId={replacingClipId}
             isRecording={isRecording}
-            liveRecordingElapsed={liveElapsed}
-            liveRecordingPeaks={livePeaks}
             playheadTime={playheadTime}
             isPlaying={isPlaying}
             targetDuration={project.targetDuration}
+            canSplitAtPlayhead={Boolean(splitTarget)}
             onSelectClip={(id) => {
               setSelectedClipId(id);
+              if (id) setMusicSelected(false);
               if (id !== replacingClipId) setReplacingClipId(null);
             }}
+            onSelectMusic={() => {
+              setSelectedClipId(null);
+              setReplacingClipId(null);
+              setMusicSelected((v) => !v);
+            }}
+            onAddMusicClick={() => importMusicInputRef.current?.click()}
+            onSplitAtPlayhead={() => void handleSplitAtPlayhead()}
             onSeek={(sec) => {
+              livePlayheadRef.current = sec;
               setPlayheadTime(sec);
-              if (isPlaying) {
-                void playerRef.current?.playTimeline(clips, sec, project.audioSettings);
-              }
             }}
             onUserScrubStart={() => {
               playerRef.current?.stop();
@@ -995,18 +1281,16 @@ export default function App() {
           />
         </section>
 
-        {/* Direct Main-Screen Quick-Sound & Filter Bar (hidden only while editing a selected clip) */}
-        {!selectedClip && (
-          <QuickSoundBar
-            settings={project.audioSettings}
-            disabled={isRecording}
-            onSelectPreset={handleSelectQuickPreset}
-            onToggleSetting={handleToggleQuickAudio}
+        {/* Contextual Panel: Music Controls OR Clip Action Bar OR Direct Main-Screen Quick-Sound Bar */}
+        {musicSelected && music && !isRecording ? (
+          <MusicControlsBar
+            music={music}
+            onUpdateMusic={handleUpdateMusic}
+            onReplaceMusic={() => importMusicInputRef.current?.click()}
+            onRemoveMusic={() => void handleRemoveMusic()}
+            onClose={() => setMusicSelected(false)}
           />
-        )}
-
-        {/* Contextual Clip Editor (only visible when a clip is selected) */}
-        {selectedClip && !isRecording && (
+        ) : selectedClip && !isRecording ? (
           <ClipActionBar
             clip={selectedClip}
             clipIndex={selectedClipIndex}
@@ -1026,6 +1310,14 @@ export default function App() {
               setSelectedClipId(null);
               setReplacingClipId(null);
             }}
+          />
+        ) : (
+          <QuickSoundBar
+            settings={project.audioSettings}
+            disabled={isRecording}
+            onSelectPreset={handleSelectQuickPreset}
+            onToggleSetting={handleToggleQuickAudio}
+            onUpdateFineTune={handleUpdateFineTune}
           />
         )}
       </main>
@@ -1060,7 +1352,7 @@ export default function App() {
       )}
 
       {/* Bottom One-Handed Controls */}
-      <footer className="mt-2 space-y-4 pt-1">
+      <footer className="mt-1.5 space-y-3 pt-1">
         <div className="grid grid-cols-3 items-center">
           {/* Undo Last Clip */}
           <div className="flex justify-center">
@@ -1069,7 +1361,7 @@ export default function App() {
               data-testid="undo-btn"
               onClick={() => void handleUndoLastClip()}
               disabled={isRecording || isProcessingClip || clips.length === 0}
-              className="flex min-w-[76px] flex-col items-center gap-1.5 rounded-2xl py-2 transition-opacity active:scale-95 disabled:opacity-30"
+              className="flex min-w-[76px] flex-col items-center gap-1 rounded-2xl py-1.5 transition-opacity active:scale-95 disabled:opacity-30"
               style={{ color: 'var(--text-primary)' }}
             >
               <span
@@ -1085,7 +1377,7 @@ export default function App() {
           </div>
 
           {/* Big Red Record / Stop Button */}
-          <div className="flex flex-col items-center gap-1.5">
+          <div className="flex flex-col items-center gap-1">
             <div className="relative flex items-center justify-center">
               {isRecording && (
                 <span
@@ -1108,7 +1400,7 @@ export default function App() {
                       ? 'Ausgewählten Abschnitt neu aufnehmen'
                       : 'Aufnehmen'
                 }
-                className="relative flex h-[76px] w-[76px] select-none items-center justify-center rounded-full text-white shadow-lg transition-transform active:scale-95 disabled:opacity-60"
+                className="relative flex h-[74px] w-[74px] select-none items-center justify-center rounded-full text-white shadow-lg transition-transform active:scale-95 disabled:opacity-60"
                 style={{
                   backgroundColor: 'var(--accent-red)',
                   WebkitTouchCallout: 'none',
@@ -1118,9 +1410,9 @@ export default function App() {
                 }}
               >
                 {isRecording ? (
-                  <Square size={28} fill="currentColor" className="rounded-xs" />
+                  <Square size={26} fill="currentColor" className="rounded-xs" />
                 ) : (
-                  <Mic size={32} />
+                  <Mic size={30} />
                 )}
               </button>
             </div>
@@ -1141,7 +1433,7 @@ export default function App() {
               data-testid="play-btn"
               onClick={() => void handleTogglePlayAll()}
               disabled={isRecording || isProcessingClip || isPreparingPlay || clips.length === 0}
-              className="flex min-w-[76px] flex-col items-center gap-1.5 rounded-2xl py-2 transition-opacity active:scale-95 disabled:opacity-30"
+              className="flex min-w-[76px] flex-col items-center gap-1 rounded-2xl py-1.5 transition-opacity active:scale-95 disabled:opacity-30"
               style={{ color: 'var(--text-primary)' }}
             >
               <span
@@ -1175,14 +1467,14 @@ export default function App() {
             setShowExport(true);
           }}
           disabled={isRecording || isProcessingClip || clips.length === 0}
-          className="flex h-[54px] w-full items-center justify-center gap-2.5 rounded-2xl text-[15px] font-semibold shadow-sm transition-all active:scale-[0.99] disabled:opacity-35"
+          className="flex h-[52px] w-full items-center justify-center gap-2.5 rounded-2xl text-[15px] font-semibold shadow-sm transition-all active:scale-[0.99] disabled:opacity-35"
           style={{
             backgroundColor: 'var(--cta-bg)',
             color: 'var(--cta-text)',
           }}
         >
           <Download size={19} />
-          <span>Audio exportieren</span>
+          <span>Audio / MP4 exportieren</span>
         </button>
       </footer>
 
@@ -1191,6 +1483,7 @@ export default function App() {
         <ExportSheet
           project={project}
           clips={clips}
+          music={music}
           totalDuration={savedTotalDuration}
           bufferCache={playerRef.current?.getCache() ?? new Map()}
           capabilities={capabilities}

@@ -2,7 +2,9 @@ import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import {
   DEFAULT_AUDIO_SETTINGS,
   getClipEffectiveDuration,
+  normalizeVoicePreset,
   type AudioClip,
+  type BackgroundMusic,
   type Project,
 } from '../types';
 import { createId } from '../utils/format';
@@ -18,10 +20,14 @@ interface VoiceCutDB extends DBSchema {
     value: AudioClip;
     indexes: { 'by-project': string };
   };
+  music: {
+    key: string; // projectId (1 music track per project)
+    value: BackgroundMusic;
+  };
 }
 
 const DB_NAME = 'voicecut-db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const LAST_PROJECT_KEY = 'voicecut_last_project_id';
 
 let dbPromise: Promise<IDBPDatabase<VoiceCutDB>> | null = null;
@@ -41,6 +47,9 @@ export function getDB(): Promise<IDBPDatabase<VoiceCutDB>> {
         if (!db.objectStoreNames.contains('clips')) {
           const clipStore = db.createObjectStore('clips', { keyPath: 'id' });
           clipStore.createIndex('by-project', 'projectId');
+        }
+        if (!db.objectStoreNames.contains('music')) {
+          db.createObjectStore('music', { keyPath: 'projectId' });
         }
       },
     });
@@ -88,9 +97,14 @@ export function setLastProjectId(projectId: string | null): void {
 }
 
 function hydrateProject(p: Project): Project {
+  const mergedSettings = {
+    ...DEFAULT_AUDIO_SETTINGS,
+    ...p.audioSettings,
+  };
+  mergedSettings.voicePreset = normalizeVoicePreset(mergedSettings.voicePreset);
   return {
     ...p,
-    audioSettings: { ...DEFAULT_AUDIO_SETTINGS, ...p.audioSettings },
+    audioSettings: mergedSettings,
   };
 }
 
@@ -108,11 +122,10 @@ export async function getProject(projectId: string): Promise<Project | undefined
 
 export async function saveProject(project: Project): Promise<Project> {
   const db = await getDB();
-  const updated: Project = {
+  const updated: Project = hydrateProject({
     ...project,
-    audioSettings: { ...DEFAULT_AUDIO_SETTINGS, ...project.audioSettings },
     updatedAt: Date.now(),
-  };
+  });
   await db.put('projects', updated);
   return updated;
 }
@@ -126,7 +139,6 @@ export async function getProjectClips(project: Project): Promise<AudioClip[]> {
     const clip = byId.get(id);
     if (clip) ordered.push(clip);
   }
-  // Include any orphaned clips that belong to projectId just in case
   for (const clip of clips) {
     if (!project.clipIds.includes(clip.id)) {
       ordered.push(clip);
@@ -140,6 +152,27 @@ export async function saveClip(clip: AudioClip): Promise<void> {
   await db.put('clips', clip);
 }
 
+export async function saveMultipleClipsAndProject(
+  project: Project,
+  clipsToSave: AudioClip[],
+  allClips: AudioClip[],
+): Promise<Project> {
+  const db = await getDB();
+  const tx = db.transaction(['clips', 'projects'], 'readwrite');
+  for (const clip of clipsToSave) {
+    await tx.objectStore('clips').put(clip);
+  }
+  const updatedProject: Project = hydrateProject({
+    ...project,
+    clipIds: allClips.map((c) => c.id),
+    totalDuration: allClips.reduce((sum, c) => sum + getClipEffectiveDuration(c), 0),
+    updatedAt: Date.now(),
+  });
+  await tx.objectStore('projects').put(updatedProject);
+  await tx.done;
+  return updatedProject;
+}
+
 export async function deleteClipById(clipId: string): Promise<void> {
   const db = await getDB();
   await db.delete('clips', clipId);
@@ -150,18 +183,7 @@ export async function saveClipAndUpdateProject(
   clip: AudioClip,
   allClips: AudioClip[],
 ): Promise<Project> {
-  const db = await getDB();
-  const tx = db.transaction(['clips', 'projects'], 'readwrite');
-  await tx.objectStore('clips').put(clip);
-  const updatedProject: Project = {
-    ...project,
-    clipIds: allClips.map((c) => c.id),
-    totalDuration: allClips.reduce((sum, c) => sum + getClipEffectiveDuration(c), 0),
-    updatedAt: Date.now(),
-  };
-  await tx.objectStore('projects').put(updatedProject);
-  await tx.done;
-  return updatedProject;
+  return saveMultipleClipsAndProject(project, [clip], allClips);
 }
 
 export async function removeClipAndUpdateProject(
@@ -172,15 +194,32 @@ export async function removeClipAndUpdateProject(
   const db = await getDB();
   const tx = db.transaction(['clips', 'projects'], 'readwrite');
   await tx.objectStore('clips').delete(clipIdToRemove);
-  const updatedProject: Project = {
+  const updatedProject: Project = hydrateProject({
     ...project,
     clipIds: remainingClips.map((c) => c.id),
     totalDuration: remainingClips.reduce((sum, c) => sum + getClipEffectiveDuration(c), 0),
     updatedAt: Date.now(),
-  };
+  });
   await tx.objectStore('projects').put(updatedProject);
   await tx.done;
   return updatedProject;
+}
+
+// Background Music Store (1 track per project)
+export async function getProjectMusic(projectId: string): Promise<BackgroundMusic | null> {
+  const db = await getDB();
+  const track = await db.get('music', projectId);
+  return track ?? null;
+}
+
+export async function saveProjectMusic(track: BackgroundMusic): Promise<void> {
+  const db = await getDB();
+  await db.put('music', track);
+}
+
+export async function deleteProjectMusic(projectId: string): Promise<void> {
+  const db = await getDB();
+  await db.delete('music', projectId);
 }
 
 export async function renameProject(projectId: string, newName: string): Promise<Project | null> {
@@ -194,6 +233,7 @@ export async function duplicateProject(projectId: string): Promise<Project | nul
   const source = await getProject(projectId);
   if (!source) return null;
   const sourceClips = await getProjectClips(source);
+  const sourceMusic = await getProjectMusic(projectId);
 
   const now = Date.now();
   const newProjectId = createId('proj');
@@ -220,10 +260,22 @@ export async function duplicateProject(projectId: string): Promise<Project | nul
   };
 
   const db = await getDB();
-  const tx = db.transaction(['projects', 'clips'], 'readwrite');
+  const tx = db.transaction(['projects', 'clips', 'music'], 'readwrite');
   await tx.objectStore('projects').put(duplicated);
   for (const clip of newClips) {
     await tx.objectStore('clips').put(clip);
+  }
+  if (sourceMusic) {
+    await tx.objectStore('music').put({
+      ...sourceMusic,
+      id: createId('mus'),
+      projectId: newProjectId,
+      blob:
+        sourceMusic.blob && typeof sourceMusic.blob.slice === 'function'
+          ? sourceMusic.blob.slice(0, sourceMusic.blob.size, sourceMusic.blob.type)
+          : sourceMusic.blob,
+      peaks: [...sourceMusic.peaks],
+    });
   }
   await tx.done;
   return duplicated;
@@ -232,30 +284,38 @@ export async function duplicateProject(projectId: string): Promise<Project | nul
 export async function deleteProject(projectId: string): Promise<void> {
   const db = await getDB();
   const clips = await db.getAllFromIndex('clips', 'by-project', projectId);
-  const tx = db.transaction(['projects', 'clips'], 'readwrite');
+  const tx = db.transaction(['projects', 'clips', 'music'], 'readwrite');
   await tx.objectStore('projects').delete(projectId);
   for (const clip of clips) {
     await tx.objectStore('clips').delete(clip.id);
   }
+  await tx.objectStore('music').delete(projectId);
   await tx.done;
   if (getLastProjectId() === projectId) {
     setLastProjectId(null);
   }
 }
 
-export async function ensureInitialProject(): Promise<{ project: Project; clips: AudioClip[] }> {
+export async function ensureInitialProject(): Promise<{
+  project: Project;
+  clips: AudioClip[];
+  music: BackgroundMusic | null;
+}> {
   const projects = await listProjects();
   const lastId = getLastProjectId();
 
   if (projects.length > 0) {
     const target = (lastId && projects.find((p) => p.id === lastId)) || projects[0];
     setLastProjectId(target.id);
-    const clips = await getProjectClips(target);
-    return { project: target, clips };
+    const [clips, music] = await Promise.all([
+      getProjectClips(target),
+      getProjectMusic(target.id),
+    ]);
+    return { project: target, clips, music };
   }
 
   const fresh = createDefaultProject('Mein erstes Voiceover');
   await saveProject(fresh);
   setLastProjectId(fresh.id);
-  return { project: fresh, clips: [] };
+  return { project: fresh, clips: [], music: null };
 }

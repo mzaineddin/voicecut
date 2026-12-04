@@ -174,6 +174,130 @@ export async function encodeM4aBlob(pcm: PCMData, bitrate = 128000): Promise<Blo
   return new Blob([target.buffer], { type: 'audio/mp4' });
 }
 
+/**
+ * Encodes PCMData into a vertical 9:16 (720x1280) black-screen MP4 video (H.264 + AAC)
+ * 100% client-side using WebCodecs VideoEncoder + AudioEncoder + mp4-muxer.
+ * Super fast (2 fps black canvas) and ready for TikTok, Instagram Reels, CapCut, or iPhone Photos!
+ */
+export async function encodeMp4BlackVideoBlob(pcm: PCMData, audioBitrate = 160000): Promise<Blob> {
+  if (
+    typeof VideoEncoder === 'undefined' ||
+    typeof AudioEncoder === 'undefined' ||
+    typeof VideoFrame === 'undefined' ||
+    typeof AudioData === 'undefined'
+  ) {
+    throw new Error(
+      'MP4-Video-Export (WebCodecs) wird von diesem Browser nicht unterstützt. Bitte nutze MP3 oder WAV.',
+    );
+  }
+
+  const width = 720;
+  const height = 1280;
+  const fps = 2;
+  const numberOfChannels = Math.min(2, pcm.channels.length);
+  const sampleRate = pcm.sampleRate;
+
+  const { Muxer, ArrayBufferTarget } = await import('mp4-muxer');
+  const target = new ArrayBufferTarget();
+  const muxer = new Muxer({
+    target,
+    video: {
+      codec: 'avc',
+      width,
+      height,
+    },
+    audio: {
+      codec: 'aac',
+      numberOfChannels,
+      sampleRate,
+    },
+    fastStart: 'in-memory',
+  });
+
+  let encodeError: Error | null = null;
+
+  const videoEncoder = new VideoEncoder({
+    output: (chunk, meta) => muxer.addVideoChunk(chunk, meta),
+    error: (err) => {
+      encodeError = err instanceof Error ? err : new Error(String(err));
+    },
+  });
+
+  videoEncoder.configure({
+    codec: 'avc1.42001f',
+    width,
+    height,
+    bitrate: 250000,
+    framerate: fps,
+  });
+
+  const audioEncoder = new AudioEncoder({
+    output: (chunk, meta) => muxer.addAudioChunk(chunk, meta),
+    error: (err) => {
+      encodeError = err instanceof Error ? err : new Error(String(err));
+    },
+  });
+
+  audioEncoder.configure({
+    codec: 'mp4a.40.2',
+    sampleRate,
+    numberOfChannels,
+    bitrate: audioBitrate,
+  });
+
+  // Render one crisp pure-black 9:16 canvas frame and reuse it cleanly
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx2d = canvas.getContext('2d');
+  if (ctx2d) {
+    ctx2d.fillStyle = '#000000';
+    ctx2d.fillRect(0, 0, width, height);
+  }
+
+  const totalFrames = Math.max(2, Math.ceil(pcm.duration * fps) + 1);
+  const frameDurationUs = Math.round(1_000_000 / fps);
+
+  for (let f = 0; f < totalFrames; f++) {
+    if (encodeError) throw encodeError;
+    const frame = new VideoFrame(canvas, {
+      timestamp: f * frameDurationUs,
+      duration: frameDurationUs,
+    });
+    videoEncoder.encode(frame, { keyFrame: f % (fps * 2) === 0 });
+    frame.close();
+  }
+
+  const frameChunkSize = 4096;
+  for (let offset = 0; offset < pcm.length; offset += frameChunkSize) {
+    if (encodeError) throw encodeError;
+    const frames = Math.min(frameChunkSize, pcm.length - offset);
+    const planar = new Float32Array(frames * numberOfChannels);
+    for (let ch = 0; ch < numberOfChannels; ch++) {
+      planar.set(pcm.channels[ch].subarray(offset, offset + frames), ch * frames);
+    }
+    const timestampUs = Math.round((offset / sampleRate) * 1_000_000);
+    const audioData = new AudioData({
+      format: 'f32-planar',
+      sampleRate,
+      numberOfFrames: frames,
+      numberOfChannels,
+      timestamp: timestampUs,
+      data: planar,
+    });
+    audioEncoder.encode(audioData);
+    audioData.close();
+  }
+
+  await Promise.all([videoEncoder.flush(), audioEncoder.flush()]);
+  videoEncoder.close();
+  audioEncoder.close();
+  if (encodeError) throw encodeError;
+
+  muxer.finalize();
+  return new Blob([target.buffer], { type: 'video/mp4' });
+}
+
 export interface ExportResult {
   blob: Blob;
   filename: string;
@@ -206,6 +330,16 @@ export async function exportPCMToFormat(
       blob,
       filename: sanitizeFilename(projectName, 'mp3'),
       mimeType: 'audio/mpeg',
+      format,
+    };
+  }
+
+  if (format === 'mp4') {
+    const blob = await encodeMp4BlackVideoBlob(pcm);
+    return {
+      blob,
+      filename: sanitizeFilename(projectName, 'mp4'),
+      mimeType: 'video/mp4',
       format,
     };
   }

@@ -1,4 +1,4 @@
-import type { AudioClip, AudioEnhancementSettings } from '../types';
+import type { AudioClip, AudioEnhancementSettings, BackgroundMusic } from '../types';
 import { getAudioContextConstructor } from './capabilities';
 import { applyVoicePreset, removeAmbientNoise } from './voiceStudio';
 
@@ -354,8 +354,18 @@ export function stitchSegmentsGapless(
     offset += seg.length;
   }
 
-  if (settings?.voicePreset && settings.voicePreset !== 'original' && merged.length > 0) {
-    merged = applyVoicePreset(merged, sampleRate, settings.voicePreset);
+  const needsVoiceProcessing =
+    (settings?.voicePreset && settings.voicePreset !== 'original') ||
+    Math.abs(settings?.warmth ?? 0) >= 4 ||
+    Math.abs(settings?.clarity ?? 0) >= 4 ||
+    Math.abs((settings?.voiceVolume ?? 1) - 1) >= 0.02;
+
+  if (needsVoiceProcessing && merged.length > 0) {
+    merged = applyVoicePreset(merged, sampleRate, settings?.voicePreset ?? 'original', {
+      warmth: settings?.warmth ?? 0,
+      clarity: settings?.clarity ?? 0,
+      voiceVolume: settings?.voiceVolume ?? 1,
+    });
   }
 
   if (settings?.normalizeLoudness && merged.length > 0) {
@@ -371,14 +381,83 @@ export function stitchSegmentsGapless(
 }
 
 /**
+ * Mixes a mono voice PCM track with a background music track (with volume, optional auto-ducking
+ * while speaking, smooth 1.5s fade-out at the end, and soft clipping protection).
+ */
+export function mixVoiceWithMusicSamples(
+  voicePcm: PCMData,
+  musicSamples: Float32Array,
+  musicSampleRate: number,
+  options: { volume: number; ducking: boolean; fadeOut: boolean; startOffset: number },
+): PCMData {
+  if (voicePcm.length === 0 || musicSamples.length === 0 || options.volume <= 0.001) {
+    return voicePcm;
+  }
+
+  const sr = voicePcm.sampleRate;
+  const alignedMusic = resampleLinear(musicSamples, musicSampleRate, sr);
+  if (alignedMusic.length === 0) return voicePcm;
+
+  const voice = voicePcm.channels[0];
+  const out = new Float32Array(voice.length);
+  const offsetSamples = Math.max(0, Math.floor(options.startOffset * sr)) % alignedMusic.length;
+  const fadeSamples = options.fadeOut ? Math.min(Math.floor(sr * 1.5), Math.floor(voice.length * 0.4)) : 0;
+  const fadeStart = voice.length - fadeSamples;
+
+  // Envelope follower on voice for smooth Auto-Ducking
+  let voiceEnv = 0;
+  const attack = Math.exp(-1 / (sr * 0.015));
+  const release = Math.exp(-1 / (sr * 0.22));
+  let duckGain = 1.0;
+
+  for (let i = 0; i < voice.length; i++) {
+    const v = voice[i];
+    const absV = Math.abs(v);
+    voiceEnv = absV > voiceEnv ? attack * voiceEnv + (1 - attack) * absV : release * voiceEnv + (1 - release) * absV;
+
+    let musicGain = options.volume;
+    if (options.ducking) {
+      // Gently ducks music down to ~45% while speaking, smoothly rises in pauses
+      const targetDuck = voiceEnv > 0.03 ? 0.45 : 1.0;
+      duckGain += (targetDuck - duckGain) * 0.002;
+      musicGain *= duckGain;
+    }
+
+    if (fadeSamples > 0 && i >= fadeStart) {
+      const remain = (voice.length - i) / fadeSamples;
+      musicGain *= Math.max(0, remain * remain);
+    }
+
+    const m = alignedMusic[(offsetSamples + i) % alignedMusic.length];
+    let mixed = v + m * musicGain;
+
+    // Soft brickwall ceiling at 0.94 so Voice + Music never hard-clips
+    const absMix = Math.abs(mixed);
+    if (absMix > 0.88) {
+      mixed = Math.sign(mixed) * (0.88 + 0.06 * Math.tanh((absMix - 0.88) / 0.06));
+    }
+    out[i] = mixed;
+  }
+
+  return {
+    sampleRate: sr,
+    channels: [out],
+    length: out.length,
+    duration: out.length / sr,
+  };
+}
+
+/**
  * Full high-level merge pipeline: decodes all clips (reusing cache if provided),
- * slices trim bounds, resamples to a uniform rate, and stitches gaplessly.
+ * slices trim bounds, resamples to a uniform rate, stitches gaplessly,
+ * and optionally mixes in the project's background music track.
  */
 export async function mergeClipsToPCM(
   clips: AudioClip[],
   bufferCache?: Map<string, AudioBuffer>,
   settings?: Partial<AudioEnhancementSettings>,
   targetSampleRate = 44100,
+  music?: BackgroundMusic | null,
 ): Promise<PCMData> {
   if (clips.length === 0) {
     return {
@@ -409,5 +488,26 @@ export async function mergeClipsToPCM(
     segments.push(aligned);
   }
 
-  return stitchSegmentsGapless(segments, chosenRate, settings);
+  let result = stitchSegmentsGapless(segments, chosenRate, settings);
+
+  if (music && music.volume > 0.001 && result.length > 0) {
+    let musicBuf = bufferCache?.get(music.id);
+    if (!musicBuf) {
+      musicBuf = await decodeBlobToAudioBuffer(music.blob);
+      bufferCache?.set(music.id, musicBuf);
+    }
+    const { samples: musicMono, sampleRate: musicSr } = extractTrimmedMono(
+      musicBuf,
+      0,
+      musicBuf.duration,
+    );
+    result = mixVoiceWithMusicSamples(result, musicMono, musicSr, {
+      volume: music.volume,
+      ducking: music.ducking,
+      fadeOut: music.fadeOut,
+      startOffset: music.startOffset,
+    });
+  }
+
+  return result;
 }

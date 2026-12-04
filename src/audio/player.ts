@@ -2,6 +2,7 @@ import {
   getClipEffectiveDuration,
   type AudioClip,
   type AudioEnhancementSettings,
+  type BackgroundMusic,
 } from '../types';
 import { getAudioContextConstructor } from './capabilities';
 import {
@@ -13,21 +14,23 @@ import {
 import { applyVoicePreset } from './voiceStudio';
 
 export interface PlayerCallbacks {
+  /** Called at 60fps via rAF — wire directly to DOM refs for buttery-smooth mobile performance! */
   onTimeUpdate?: (timeSeconds: number) => void;
   onStateChange?: (isPlaying: boolean) => void;
   onEnded?: () => void;
 }
 
 /**
- * Sample-accurate gapless Web Audio timeline player.
- * Schedules consecutive AudioBufferSourceNodes back-to-back on AudioContext.currentTime
- * so there are zero artificial pauses between recorded clips (including on iOS Safari).
+ * Sample-accurate gapless 2-Track Web Audio timeline player (Voice Clips + Background Music).
+ * Supports real-time music volume adjustments while playing and non-destructive studio voice processing.
  */
 export class TimelinePlayer {
   private audioContext: AudioContext | null = null;
   private bufferCache = new Map<string, AudioBuffer>();
   private processedCache = new Map<string, AudioBuffer>();
   private activeSources: AudioBufferSourceNode[] = [];
+  private activeMusicSource: AudioBufferSourceNode | null = null;
+  private activeMusicGain: GainNode | null = null;
   private isPlayingFlag = false;
   private startCtxTime = 0;
   private startOffset = 0;
@@ -51,14 +54,14 @@ export class TimelinePlayer {
     return this.bufferCache;
   }
 
-  public cacheBuffer(clipId: string, buffer: AudioBuffer): void {
-    this.bufferCache.set(clipId, buffer);
+  public cacheBuffer(id: string, buffer: AudioBuffer): void {
+    this.bufferCache.set(id, buffer);
   }
 
-  public evictBuffer(clipId: string): void {
-    this.bufferCache.delete(clipId);
+  public evictBuffer(id: string): void {
+    this.bufferCache.delete(id);
     for (const key of Array.from(this.processedCache.keys())) {
-      if (key.startsWith(`${clipId}::`)) {
+      if (key.startsWith(`${id}::`)) {
         this.processedCache.delete(key);
       }
     }
@@ -67,6 +70,15 @@ export class TimelinePlayer {
   public clearCache(): void {
     this.bufferCache.clear();
     this.processedCache.clear();
+  }
+
+  /**
+   * Adjusts background music volume instantaneously while playback is running (0ms latency!).
+   */
+  public setLiveMusicVolume(volume: number): void {
+    if (!this.activeMusicGain || !this.audioContext) return;
+    const clamped = Math.max(0, Math.min(1, volume));
+    this.activeMusicGain.gain.setTargetAtTime(clamped, this.audioContext.currentTime, 0.03);
   }
 
   public async ensureContext(): Promise<AudioContext> {
@@ -83,12 +95,12 @@ export class TimelinePlayer {
     return this.audioContext;
   }
 
-  public async decodeAndCache(clip: AudioClip): Promise<AudioBuffer> {
-    const existing = this.bufferCache.get(clip.id);
+  public async decodeAndCache(id: string, blob: Blob): Promise<AudioBuffer> {
+    const existing = this.bufferCache.get(id);
     if (existing) return existing;
     const ctx = await this.ensureContext();
-    const decoded = await decodeBlobToAudioBuffer(clip.blob, ctx);
-    this.bufferCache.set(clip.id, decoded);
+    const decoded = await decodeBlobToAudioBuffer(blob, ctx);
+    this.bufferCache.set(id, decoded);
     return decoded;
   }
 
@@ -97,15 +109,22 @@ export class TimelinePlayer {
     ctx: AudioContext,
     settings?: Partial<AudioEnhancementSettings>,
   ): Promise<AudioBuffer> {
-    const raw = await this.decodeAndCache(clip);
+    const raw = await this.decodeAndCache(clip.id, clip.blob);
     const preset = settings?.voicePreset ?? 'original';
     const nr = Boolean(settings?.noiseReduction);
     const norm = Boolean(settings?.normalizeLoudness);
-    if (!nr && !norm && preset === 'original') {
+    const warmth = Math.round(settings?.warmth ?? 0);
+    const clarity = Math.round(settings?.clarity ?? 0);
+    const vol = Math.round((settings?.voiceVolume ?? 1) * 100);
+
+    const needsVoiceChain =
+      preset !== 'original' || Math.abs(warmth) >= 4 || Math.abs(clarity) >= 4 || Math.abs(vol - 100) >= 2;
+
+    if (!nr && !norm && !needsVoiceChain) {
       return raw;
     }
 
-    const cacheKey = `${clip.id}::${preset}::nr${nr ? 1 : 0}::norm${norm ? 1 : 0}`;
+    const cacheKey = `${clip.id}::${preset}::nr${nr ? 1 : 0}::norm${norm ? 1 : 0}::w${warmth}::c${clarity}::v${vol}`;
     const cached = this.processedCache.get(cacheKey);
     if (cached) return cached;
 
@@ -114,8 +133,12 @@ export class TimelinePlayer {
     if (nr) {
       processed = applyNoiseReduction(processed, sampleRate);
     }
-    if (preset !== 'original') {
-      processed = applyVoicePreset(processed, sampleRate, preset);
+    if (needsVoiceChain) {
+      processed = applyVoicePreset(processed, sampleRate, preset, {
+        warmth,
+        clarity,
+        voiceVolume: vol / 100,
+      });
     }
     if (norm) {
       processed = normalizeLoudness(processed);
@@ -128,13 +151,13 @@ export class TimelinePlayer {
   }
 
   /**
-   * Plays all clips gaplessly starting at `fromSeconds` in timeline coordinates.
-   * Non-destructively applies active Voice Preset & Ambient Noise Reduction when enabled.
+   * Plays all voice clips gaplessly + synchronized background music starting at `fromSeconds`.
    */
   public async playTimeline(
     clips: AudioClip[],
     fromSeconds = 0,
     settings?: Partial<AudioEnhancementSettings>,
+    music?: BackgroundMusic | null,
   ): Promise<void> {
     this.stop();
     if (clips.length === 0) return;
@@ -145,12 +168,15 @@ export class TimelinePlayer {
 
     const clampedStart = fromSeconds >= totalDuration - 0.03 ? 0 : Math.max(0, fromSeconds);
 
-    // Pre-decode (and optionally studio-enhance) all clips to schedule seamlessly
-    const decodedList = await Promise.all(
-      clips.map((c) => this.getPlaybackBuffer(c, ctx, settings)),
-    );
+    // Pre-decode voice clips (and optional background music) in parallel
+    const [decodedList, musicBuffer] = await Promise.all([
+      Promise.all(clips.map((c) => this.getPlaybackBuffer(c, ctx, settings))),
+      music && music.volume > 0.001
+        ? this.decodeAndCache(music.id, music.blob).catch(() => null)
+        : Promise.resolve(null),
+    ]);
 
-    const now = ctx.currentTime + 0.015; // tiny 15ms scheduling lookahead for sample-exact start
+    const now = ctx.currentTime + 0.015;
     let timelineCursor = 0;
     let scheduleAt = now;
     const sources: AudioBufferSourceNode[] = [];
@@ -174,7 +200,6 @@ export class TimelinePlayer {
           const source = ctx.createBufferSource();
           source.buffer = buffer;
 
-          // Subtle 2ms gain ramp prevents click at splice boundaries without adding pause
           const gain = ctx.createGain();
           const fade = Math.min(0.002, playDur / 4);
           gain.gain.setValueAtTime(0.0001, scheduleAt);
@@ -196,6 +221,34 @@ export class TimelinePlayer {
 
     if (sources.length === 0) return;
 
+    // Schedule synchronized background music track!
+    const remainingDuration = Math.max(0, totalDuration - clampedStart);
+    if (music && musicBuffer && remainingDuration > 0.02) {
+      const musicSrc = ctx.createBufferSource();
+      musicSrc.buffer = musicBuffer;
+      musicSrc.loop = true;
+
+      const musicGain = ctx.createGain();
+      const baseVol = music.ducking ? music.volume * 0.65 : music.volume;
+      musicGain.gain.setValueAtTime(baseVol, now);
+
+      if (music.fadeOut && remainingDuration > 0.3) {
+        const fadeLen = Math.min(1.5, remainingDuration * 0.45);
+        const fadeStart = now + remainingDuration - fadeLen;
+        musicGain.gain.setValueAtTime(baseVol, fadeStart);
+        musicGain.gain.linearRampToValueAtTime(0.0001, now + remainingDuration);
+      }
+
+      musicSrc.connect(musicGain);
+      musicGain.connect(ctx.destination);
+
+      const musicPos = (music.startOffset + clampedStart) % Math.max(0.1, musicBuffer.duration);
+      musicSrc.start(now, musicPos, remainingDuration);
+
+      this.activeMusicSource = musicSrc;
+      this.activeMusicGain = musicGain;
+    }
+
     this.activeSources = sources;
     this.isPlayingFlag = true;
     this.startCtxTime = now;
@@ -213,7 +266,7 @@ export class TimelinePlayer {
   }
 
   /**
-   * Plays a single selected clip (respecting its trim bounds) and moves the playhead across its timeline slot.
+   * Plays a single selected clip (respecting its trim bounds & active voice sound).
    */
   public async playSingleClip(
     clip: AudioClip,
@@ -290,6 +343,29 @@ export class TimelinePlayer {
       }
     }
     this.activeSources = [];
+
+    if (this.activeMusicSource) {
+      try {
+        this.activeMusicSource.stop();
+      } catch {
+        // ignore
+      }
+      try {
+        this.activeMusicSource.disconnect();
+      } catch {
+        // ignore
+      }
+      this.activeMusicSource = null;
+    }
+    if (this.activeMusicGain) {
+      try {
+        this.activeMusicGain.disconnect();
+      } catch {
+        // ignore
+      }
+      this.activeMusicGain = null;
+    }
+
     this.callbacks.onStateChange?.(false);
     if (endedNaturally) {
       this.callbacks.onTimeUpdate?.(this.totalPlayDuration);
@@ -298,7 +374,7 @@ export class TimelinePlayer {
   }
 
   public stop(): void {
-    if (!this.isPlayingFlag && this.activeSources.length === 0) return;
+    if (!this.isPlayingFlag && this.activeSources.length === 0 && !this.activeMusicSource) return;
     this.stopInternal(false);
   }
 

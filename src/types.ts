@@ -1,6 +1,6 @@
 export type ThemeMode = 'dark' | 'light';
 
-export type VoicePreset = 'original' | 'studio' | 'deep' | 'soft' | 'male' | 'female';
+export type VoicePreset = 'original' | 'studio' | 'deep' | 'soft' | 'bright';
 
 export const VOICE_PRESET_INFO: Record<
   VoicePreset,
@@ -9,32 +9,27 @@ export const VOICE_PRESET_INFO: Record<
   original: {
     label: 'Original',
     shortLabel: 'Original',
-    description: 'Unveränderte Naturstimme direkt vom Mikrofon.',
+    description: '100 % unveränderte Naturstimme direkt vom Mikrofon.',
   },
   studio: {
-    label: 'Studio / Podcast',
-    shortLabel: 'Studio',
-    description: 'Satt, druckvoll & glasklar – wie ein Profi-Podcast-Mikrofon.',
+    label: 'Studio Pro',
+    shortLabel: 'Studio Pro',
+    description: 'Druckvoll, warm & glasklar – wie ein Profi-Podcast-Mikrofon.',
   },
   deep: {
-    label: 'Tiefer & Warm',
-    shortLabel: 'Tiefer & Warm',
-    description: 'Spürbar tiefere, volle Brustwärme – perfekt für Storytelling.',
+    label: 'Tiefer & Kino',
+    shortLabel: 'Tiefer & Kino',
+    description: 'Echte tiefe Brustwärme per Sub-Bass-Exciter – natürlich, 0 % künstlich.',
   },
   soft: {
-    label: 'Weich & Sanft',
-    shortLabel: 'Weich & Sanft',
-    description: 'Samtweiche Höhen, sanfte S-Laute – ruhig & entspannend.',
+    label: 'Weich & Samt',
+    shortLabel: 'Weich & Samt',
+    description: 'Samtweiche Höhen, sanfte S-Laute – warm, ruhig & entspannend.',
   },
-  male: {
-    label: 'Herrenstimme',
-    shortLabel: 'Herren',
-    description: 'Kräftige, tiefe Bariton-Stimme mit warmem Bass-Fundament.',
-  },
-  female: {
-    label: 'Frauenstimme',
-    shortLabel: 'Frauen',
-    description: 'Hellere, leichtere und weichere Stimmfarbe (lokal berechnet).',
+  bright: {
+    label: 'Klar & Hell',
+    shortLabel: 'Klar & Hell',
+    description: 'Leichtere, frischere & strahlendere Stimmfarbe – ganz ohne Roboter-Effekt.',
   },
 };
 
@@ -44,6 +39,12 @@ export interface AudioEnhancementSettings {
   trimSilence: boolean;
   showMicLevel: boolean;
   voicePreset: VoicePreset;
+  /** Manual warmth/depth boost (-100 lighter .. 0 neutral .. +100 deeper/warmer) */
+  warmth: number;
+  /** Manual softness/clarity (-100 softer/velvet .. 0 neutral .. +100 crisper/brighter) */
+  clarity: number;
+  /** Voice volume multiplier (0.5 .. 2.0, default 1.0) */
+  voiceVolume: number;
 }
 
 export const DEFAULT_AUDIO_SETTINGS: AudioEnhancementSettings = {
@@ -52,6 +53,9 @@ export const DEFAULT_AUDIO_SETTINGS: AudioEnhancementSettings = {
   trimSilence: false,
   showMicLevel: false,
   voicePreset: 'original',
+  warmth: 0,
+  clarity: 0,
+  voiceVolume: 1.0,
 };
 
 export interface AudioClip {
@@ -68,6 +72,26 @@ export interface AudioClip {
   /** Normalized amplitude peaks (0..1) across the full raw clip */
   peaks: number[];
   createdAt: number;
+  /** Optional label (e.g. imported filename) */
+  label?: string;
+}
+
+export interface BackgroundMusic {
+  id: string;
+  projectId: string;
+  name: string;
+  blob: Blob;
+  mimeType: string;
+  duration: number;
+  /** Volume 0..1 (default 0.22 so voice stays clear on top) */
+  volume: number;
+  /** Automatically lowers music gently while speaking */
+  ducking: boolean;
+  /** Smooth 1.5s fade-out at end of voiceover */
+  fadeOut: boolean;
+  /** Start offset inside the music track in seconds */
+  startOffset: number;
+  peaks: number[];
 }
 
 export interface Project {
@@ -89,7 +113,7 @@ export interface Project {
   audioSettings: AudioEnhancementSettings;
 }
 
-export type ExportFormat = 'wav' | 'mp3' | 'm4a';
+export type ExportFormat = 'mp3' | 'wav' | 'mp4' | 'm4a';
 
 export interface BrowserCapabilities {
   hasMediaDevices: boolean;
@@ -98,12 +122,25 @@ export interface BrowserCapabilities {
   preferredRecordMimeType: string;
   canShareFiles: boolean;
   supportsM4AExport: boolean;
+  supportsMP4VideoExport: boolean;
   isIOS: boolean;
   isSafari: boolean;
 }
 
-export function getClipEffectiveDuration(clip: Pick<AudioClip, 'duration' | 'trimStart' | 'trimEnd'>): number {
+export function getClipEffectiveDuration(
+  clip: Pick<AudioClip, 'duration' | 'trimStart' | 'trimEnd'>,
+): number {
   const start = Math.max(0, Math.min(clip.trimStart, clip.duration));
   const end = Math.max(start, Math.min(clip.trimEnd, clip.duration));
   return Math.max(0, end - start);
+}
+
+export function normalizeVoicePreset(raw: unknown): VoicePreset {
+  if (raw === 'studio' || raw === 'deep' || raw === 'soft' || raw === 'bright' || raw === 'original') {
+    return raw;
+  }
+  // Backward compatibility for older saved projects
+  if (raw === 'male') return 'deep';
+  if (raw === 'female') return 'bright';
+  return 'original';
 }

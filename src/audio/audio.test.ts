@@ -3,12 +3,13 @@ import {
   applyNoiseReduction,
   blobToArrayBuffer,
   extractWaveformPeaks,
+  mixVoiceWithMusicSamples,
   normalizeLoudness,
   resampleLinear,
   stitchSegmentsGapless,
   trimSilenceFromSamples,
 } from './processor';
-import { applyVoicePreset, pitchShiftWSOLA } from './voiceStudio';
+import { applyVoicePreset } from './voiceStudio';
 import { encodeMp3Blob, encodeWavBlob } from './exporter';
 import {
   estimateSpeakingDuration,
@@ -146,15 +147,16 @@ describe('VoiceCut Audio Processor & Exporter', () => {
     expect(speechAfter).toBeGreaterThan(0.15);
   });
 
-  it('applies natural voice presets (studio, deep, soft, male, female) without clipping or NaN values', () => {
+  it('applies natural studio voice presets (studio, deep, soft, bright) + fine-tuning without clipping', () => {
     const sr = 44100;
     const voice = makeSine(180, 0.35, sr, 0.35);
 
-    const shifted = pitchShiftWSOLA(voice, sr, -3.0);
-    expect(shifted.length).toBe(voice.length);
-
-    for (const preset of ['studio', 'deep', 'soft', 'male', 'female'] as const) {
-      const out = applyVoicePreset(voice, sr, preset);
+    for (const preset of ['studio', 'deep', 'soft', 'bright'] as const) {
+      const out = applyVoicePreset(voice, sr, preset, {
+        warmth: 40,
+        clarity: -20,
+        voiceVolume: 1.1,
+      });
       expect(out.length).toBe(voice.length);
       let maxAbs = 0;
       for (let i = 0; i < out.length; i++) {
@@ -164,6 +166,28 @@ describe('VoiceCut Audio Processor & Exporter', () => {
       expect(maxAbs).toBeGreaterThan(0.1);
       expect(maxAbs).toBeLessThanOrEqual(0.95);
     }
+  });
+
+  it('mixes voice with background music including auto-ducking and end fade-out', () => {
+    const sr = 44100;
+    const voiceSeg = makeSine(220, 1.0, sr, 0.35);
+    const voicePcm = stitchSegmentsGapless([voiceSeg], sr);
+    const musicSeg = makeSine(110, 0.5, sr, 0.5);
+
+    const mixed = mixVoiceWithMusicSamples(voicePcm, musicSeg, sr, {
+      volume: 0.3,
+      ducking: true,
+      fadeOut: true,
+      startOffset: 0,
+    });
+
+    expect(mixed.length).toBe(voicePcm.length);
+    let maxAbs = 0;
+    for (let i = 0; i < mixed.length; i++) {
+      maxAbs = Math.max(maxAbs, Math.abs(mixed.channels[0][i]));
+    }
+    expect(maxAbs).toBeGreaterThan(0.35);
+    expect(maxAbs).toBeLessThanOrEqual(0.95);
   });
 
   it('extracts normalized waveform peaks and resamples cleanly', () => {
