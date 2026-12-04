@@ -95,7 +95,7 @@ export function extractWaveformPeaks(
   const channelData = source instanceof Float32Array ? source : source.getChannelData(0);
   const sr = source instanceof Float32Array ? (sampleRate ?? 44100) : source.sampleRate;
   const duration = channelData.length / sr;
-  const targetCount = Math.max(10, Math.min(300, Math.round(duration * peaksPerSecond)));
+  const targetCount = Math.max(10, Math.min(2400, Math.round(duration * peaksPerSecond)));
   const blockSize = Math.max(1, Math.floor(channelData.length / targetCount));
   const peaks: number[] = [];
 

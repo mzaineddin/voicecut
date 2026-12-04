@@ -66,10 +66,18 @@ export class VoiceRecorder {
   constructor(callbacks?: RecorderCallbacks) {
     if (callbacks) this.callbacks = callbacks;
     this.boundVisibilityHandler = () => {
-      if (document.visibilityState === 'hidden' && this.isRecordingFlag) {
-        void this.handleInterruption('App wechselte in den Hintergrund – Aufnahme wurde automatisch gesichert.');
+      if (document.visibilityState === 'hidden') {
+        if (this.isRecordingFlag) {
+          void this.handleInterruption('App wechselte in den Hintergrund – Aufnahme wurde automatisch gesichert.');
+        } else if (this.stream) {
+          // Immediately release any idle warm mic stream when backgrounding/locking screen
+          this.releaseStream(true);
+        }
       }
     };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.boundVisibilityHandler);
+    }
   }
 
   public setCallbacks(callbacks: RecorderCallbacks): void {
@@ -78,6 +86,10 @@ export class VoiceRecorder {
 
   public get isRecording(): boolean {
     return this.isRecordingFlag;
+  }
+
+  public get hasWarmStream(): boolean {
+    return this.isStreamAlive();
   }
 
   private isStreamAlive(): boolean {
@@ -196,7 +208,11 @@ export class VoiceRecorder {
     // Reset iOS audioSession from 'playback' back to 'auto' before getUserMedia()
     setIOSAudioSession('auto');
     const noiseSuppression = Boolean(options?.noiseSuppression);
-    const stream = await this.ensureStream(noiseSuppression);
+    // Zero-await fast path when mic is already warm & running -> < 2ms instant start!
+    const stream =
+      this.isStreamAlive() && this.streamNoiseSuppression === noiseSuppression
+        ? this.stream!
+        : await this.ensureStream(noiseSuppression);
 
     if (this.audioContext && this.audioContext.state === 'suspended') {
       await this.audioContext.resume();
@@ -239,14 +255,14 @@ export class VoiceRecorder {
     recorder.onstop = () => {
       this.stopMeterLoop();
       this.isRecordingFlag = false;
-      // Keep mic stream warm between consecutive sentences for 0ms instant next-clip start!
-      // Stream is automatically released immediately when user taps Play/Export, or after 30s idle.
+      // Keep mic stream warm for 90s between consecutive sentences -> < 2ms instant next-clip start!
+      // Stream is automatically released immediately when user taps Play/Export, locks screen, or idles 90s.
       if (this.idleReleaseTimer !== null) window.clearTimeout(this.idleReleaseTimer);
       this.idleReleaseTimer = window.setTimeout(() => {
         if (!this.isRecordingFlag) {
           this.releaseStream(true);
         }
-      }, 30000);
+      }, 90000);
 
       const elapsed = Math.max(0.05, (performance.now() - this.startTimeMs) / 1000);
       const finalMime = recorder.mimeType || this.activeMimeType || 'audio/webm';
@@ -265,7 +281,6 @@ export class VoiceRecorder {
     };
 
     recorder.onerror = () => {
-      document.removeEventListener('visibilitychange', this.boundVisibilityHandler);
       this.stopMeterLoop();
       this.isRecordingFlag = false;
       this.releaseStream();
@@ -274,8 +289,6 @@ export class VoiceRecorder {
       this.stopPromiseRejecter = null;
       reject?.(new Error('Aufnahmefehler im Browser. Bitte erneut versuchen.'));
     };
-
-    document.addEventListener('visibilitychange', this.boundVisibilityHandler);
 
     // On iOS Safari (audio/mp4), start() without timeslice produces one single clean MP4 container
     // that always decodes reliably via decodeAudioData. For WebM/Ogg, 250ms timeslice flushes steadily.
@@ -294,8 +307,6 @@ export class VoiceRecorder {
   }
 
   public async stop(): Promise<RecordingResult> {
-    document.removeEventListener('visibilitychange', this.boundVisibilityHandler);
-
     if (!this.mediaRecorder || !this.isRecordingFlag) {
       throw new Error('Keine aktive Aufnahme.');
     }

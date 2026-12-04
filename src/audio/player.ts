@@ -41,6 +41,7 @@ export class TimelinePlayer {
   private callbacks: PlayerCallbacks = {};
   private playSessionId = 0;
   private prewarmToken = 0;
+  private audioUnlocked = false;
 
   constructor(callbacks?: PlayerCallbacks) {
     if (callbacks) this.callbacks = callbacks;
@@ -99,6 +100,34 @@ export class TimelinePlayer {
       this.audioEl = el;
     }
     return this.audioEl;
+  }
+
+  /**
+   * Synchronously blesses `audioEl` inside the user's tap gesture BEFORE any async decode/DSP
+   * so iOS Safari never rejects `audioEl.play()` with NotAllowedError when mix cache misses!
+   */
+  private primeAudioElementSync(audioEl: HTMLAudioElement): void {
+    if (this.audioUnlocked) return;
+    this.audioUnlocked = true;
+    try {
+      audioEl.src =
+        'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+      audioEl.volume = 0.01;
+      const p = audioEl.play();
+      if (p && typeof p.then === 'function') {
+        p.then(() => {
+          if (!this.isPlayingFlag && audioEl.src.startsWith('data:')) {
+            try {
+              audioEl.pause();
+            } catch {
+              // ignore
+            }
+          }
+        }).catch(() => {});
+      }
+    } catch {
+      // ignore
+    }
   }
 
   public async ensureContext(): Promise<AudioContext> {
@@ -215,6 +244,7 @@ export class TimelinePlayer {
     let url = this.cachedMixUrl;
 
     if (!url || this.cachedMixKey !== sig) {
+      this.primeAudioElementSync(audioEl);
       const ctx = await this.ensureContext();
       await Promise.all(clips.map((c) => this.decodeAndCache(c.id, c.blob)));
       if (music && music.volume > 0.001) {
@@ -246,6 +276,7 @@ export class TimelinePlayer {
     this.stop();
     const sessionId = ++this.playSessionId;
     const audioEl = this.getAudioElement();
+    this.primeAudioElementSync(audioEl);
 
     const ctx = await this.ensureContext();
     await this.decodeAndCache(clip.id, clip.blob);

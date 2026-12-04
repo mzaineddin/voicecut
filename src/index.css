@@ -75,6 +75,15 @@ body,
   padding-bottom: max(env(safe-area-inset-bottom), 14px);
 }
 
+/* Prevent iOS Safari from auto-zooming the viewport when tapping text/number inputs or textareas */
+@media screen and (max-width: 768px) {
+  input[type='text'],
+  input[type='number'],
+  textarea {
+    font-size: max(16px, 1em);
+  }
+}
+
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }

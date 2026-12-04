@@ -149,13 +149,41 @@ async function main() {
     await page.getByRole('button', { name: 'Text fertig bearbeiten' }).click();
     console.log('  ✓ Startscreen & Teleprompter OK');
 
-    // Steps 1-5: Core Recording Loop
-    console.log('Steps 1-5: Satz 1, Satz 2, Satz 3 (Fehler) -> Rückgängig -> Satz 3 neu...');
+    // Steps 1-5: Core Recording Loop (including 630ms slow-tap anti-cutoff test & instant consecutive take!)
+    console.log('Steps 1-5: Satz 1, Satz 2 (630ms Tap-Test), Sofort-Folgestart -> Rückgängig -> Satz 3 neu...');
     await recordClip(page, 1100, 1);
     const durAfter1 = parseDisplayDuration(await page.getByTestId('duration-display').innerText());
-    await recordClip(page, 1100, 2);
+
+    // Simulate a 630ms finger press-and-release tap (>600ms!) -> MUST keep recording without cutting off!
+    const recBox = await page.getByTestId('record-btn').boundingBox();
+    await page.mouse.move(recBox.x + recBox.width / 2, recBox.y + recBox.height / 2);
+    await page.mouse.down();
+    await page.waitForTimeout(630);
+    await page.mouse.up();
+    await page.waitForTimeout(550);
+    // Must STILL be actively recording after lifting finger at 630ms!
+    assert(
+      await page.getByTestId('live-recording-clip').isVisible(),
+      '630ms tap accidentally cut off recording!',
+    );
+    // Now stop Clip 2 AND immediately (<10ms!) tap Record again for Clip 3 (instant consecutive take!)
+    await page.getByTestId('record-btn').click();
+    const durAfter2Promise = page.waitForFunction(
+      () => document.querySelector('[data-testid="clip-count-summary"]')?.textContent?.includes('2 Audioabschnitte'),
+      null,
+      { timeout: 5000 },
+    );
+    await page.getByTestId('record-btn').click();
+    await durAfter2Promise;
+    await page.getByTestId('live-recording-clip').waitFor({ state: 'visible', timeout: 3000 });
+    await page.waitForTimeout(950);
+    await page.getByTestId('record-btn').click();
+    await page.waitForFunction(
+      () => document.querySelector('[data-testid="clip-count-summary"]')?.textContent?.includes('3 Audioabschnitte'),
+      null,
+      { timeout: 5000 },
+    );
     const durAfter2 = parseDisplayDuration(await page.getByTestId('duration-display').innerText());
-    await recordClip(page, 950, 3);
     await page.getByTestId('undo-btn').click();
     await page.waitForFunction(
       () => document.querySelector('[data-testid="clip-count-summary"]')?.textContent?.includes('2 Audioabschnitte'),
@@ -164,8 +192,8 @@ async function main() {
     );
     await recordClip(page, 1200, 3, true);
     const durAfter3 = parseDisplayDuration(await page.getByTestId('duration-display').innerText());
-    assert(durAfter1 > 0.4 && durAfter2 > durAfter1 && durAfter3 > durAfter2, 'Recording durations invalid');
-    console.log(`  ✓ 3 Clips aufgenommen & Rückgängig OK (Gesamt: ${durAfter3.toFixed(2)}s)`);
+    assert(durAfter1 > 0.4 && durAfter2 > durAfter1 && durAfter3 > durAfter1 + 1.0, 'Recording durations invalid');
+    console.log(`  ✓ 3 Clips, 630ms Anti-Abbruch & Sofort-Folgeaufnahme OK (Gesamt: ${durAfter3.toFixed(2)}s)`);
 
     // Audio Import Test (Spur 1)
     console.log('Check 5b: Externes Audio als Clip importieren (Spur 1)...');

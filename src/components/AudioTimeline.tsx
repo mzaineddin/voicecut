@@ -44,6 +44,8 @@ const MIN_CLIP_WIDTH_PX = 20;
 const WAVE_BAR_STEP = 4.5;
 const WAVE_BAR_WIDTH = 2.6;
 const WAVE_HEIGHT_CSS = 58;
+// Keep backing canvas safely under iOS Safari WebKit's 16,384 device-px limit even on 30-min takes!
+const MAX_LIVE_CANVAS_CSS_W = 2880;
 
 function fillRoundedBar(
   ctx: CanvasRenderingContext2D,
@@ -108,9 +110,20 @@ interface ClipBlockProps {
 const ClipBlock = memo<ClipBlockProps>(
   ({ clip, index, widthPx, duration, isSelected, isBeingReplaced, isRecording, onSelect }) => {
     const innerWidth = Math.max(12, Math.round(widthPx - 12));
-    const bars = useMemo(() => {
+    // Single-node SVG <path> with rounded stroke-caps: 1 DOM node even for 10-minute clips!
+    const waveformPath = useMemo(() => {
       const barCount = Math.max(4, Math.floor(innerWidth / WAVE_BAR_STEP));
-      return resamplePeaks(getTrimmedPeaks(clip), barCount);
+      const bars = resamplePeaks(getTrimmedPeaks(clip), barCount);
+      const capR = WAVE_BAR_WIDTH / 2;
+      let d = '';
+      for (let bIdx = 0; bIdx < bars.length; bIdx++) {
+        const h = Math.max(4, bars[bIdx] * (WAVE_HEIGHT_CSS * 0.78));
+        const x = (bIdx * WAVE_BAR_STEP + WAVE_BAR_STEP / 2).toFixed(2);
+        const yTop = ((WAVE_HEIGHT_CSS - h) / 2 + capR).toFixed(2);
+        const yBot = ((WAVE_HEIGHT_CSS + h) / 2 - capR).toFixed(2);
+        d += `M${x} ${yTop}V${yBot}`;
+      }
+      return d;
     }, [clip, innerWidth]);
 
     const isCrimson = isSelected || isBeingReplaced;
@@ -139,8 +152,15 @@ const ClipBlock = memo<ClipBlockProps>(
           contain: 'layout style paint',
         }}
       >
-        <span className="pointer-events-none absolute top-1 left-1.5 z-10 rounded bg-black/30 px-1 py-0.2 text-[10px] font-semibold text-white/90 tabular-nums">
-          {index + 1}
+        <span className="pointer-events-none absolute top-1 left-1.5 z-10 flex items-center gap-1 rounded bg-black/30 px-1 py-0.2 text-[10px] font-semibold text-white/90 tabular-nums">
+          {isBeingReplaced && isRecording ? (
+            <>
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-white" />
+              <span>REC</span>
+            </>
+          ) : (
+            index + 1
+          )}
         </span>
 
         {widthPx >= 62 && (
@@ -156,22 +176,13 @@ const ClipBlock = memo<ClipBlockProps>(
           className="pointer-events-none block"
           aria-hidden="true"
         >
-          {bars.map((peak, bIdx) => {
-            const h = Math.max(4, peak * (WAVE_HEIGHT_CSS * 0.78));
-            const x = bIdx * WAVE_BAR_STEP + (WAVE_BAR_STEP - WAVE_BAR_WIDTH) / 2;
-            const y = (WAVE_HEIGHT_CSS - h) / 2;
-            return (
-              <rect
-                key={bIdx}
-                x={x}
-                y={y}
-                width={WAVE_BAR_WIDTH}
-                height={h}
-                rx={WAVE_BAR_WIDTH / 2}
-                fill="rgba(255, 255, 255, 0.92)"
-              />
-            );
-          })}
+          <path
+            d={waveformPath}
+            stroke="rgba(255, 255, 255, 0.92)"
+            strokeWidth={WAVE_BAR_WIDTH}
+            strokeLinecap="round"
+            fill="none"
+          />
         </svg>
       </button>
     );
@@ -208,6 +219,7 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
     // Slot-indexed peaks anchored strictly from the LEFT edge -> 0.00px wobble at 60/120fps!
     const liveSlotPeaksRef = useRef<number[]>([]);
     const liveCanvasCapacityRef = useRef(0);
+    const liveWindowOffsetRef = useRef(0);
     const liveLastDrawnSlotRef = useRef(-1);
 
     const [containerWidth, setContainerWidth] = useState(360);
@@ -338,16 +350,28 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
           const canvas = liveCanvasRef.current;
           if (canvas) {
             const dpr = Math.min(3, window.devicePixelRatio || 2);
-            // Only grow canvas backing buffer in 320px chunks (~every 6.5s), NEVER per frame!
-            const neededCssW = Math.max(320, Math.ceil((innerWidth + 64) / 320) * 320);
-            const resized = neededCssW !== liveCanvasCapacityRef.current;
+            // Slide a bounded 2880px Retina window on multi-minute takes so we NEVER hit iOS Safari's 16,384px canvas limit!
+            const windowOffsetCss =
+              innerWidth > MAX_LIVE_CANVAS_CSS_W - 256
+                ? Math.floor((innerWidth - (MAX_LIVE_CANVAS_CSS_W - 576)) / 320) * 320
+                : 0;
+            const localNeededW = Math.min(
+              MAX_LIVE_CANVAS_CSS_W,
+              Math.max(320, Math.ceil((innerWidth - windowOffsetCss + 64) / 320) * 320),
+            );
+            const resized = localNeededW !== liveCanvasCapacityRef.current;
+            const windowShifted = windowOffsetCss !== liveWindowOffsetRef.current;
+
             if (resized) {
-              liveCanvasCapacityRef.current = neededCssW;
-              canvas.width = Math.round(neededCssW * dpr);
+              liveCanvasCapacityRef.current = localNeededW;
+              canvas.width = Math.round(localNeededW * dpr);
               canvas.height = Math.round(WAVE_HEIGHT_CSS * dpr);
-              canvas.style.width = `${neededCssW}px`;
+              canvas.style.width = `${localNeededW}px`;
               canvas.style.height = `${WAVE_HEIGHT_CSS}px`;
-              liveLastDrawnSlotRef.current = -1;
+            }
+            if (windowShifted) {
+              liveWindowOffsetRef.current = windowOffsetCss;
+              canvas.style.transform = `translateX(${windowOffsetCss}px)`;
             }
 
             const ctx = canvas.getContext('2d');
@@ -355,18 +379,21 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
               ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
               const drawBar = (slotIdx: number, isLeading: boolean) => {
+                const localSlotX = slotIdx * WAVE_BAR_STEP - windowOffsetCss;
+                if (localSlotX + WAVE_BAR_STEP < 0 || localSlotX > localNeededW) return;
                 const peak = Math.max(0.1, Math.min(1, slots[slotIdx] ?? 0.12));
                 const barH = Math.max(6, peak * (WAVE_HEIGHT_CSS * 0.86));
-                const x = slotIdx * WAVE_BAR_STEP + (WAVE_BAR_STEP - WAVE_BAR_WIDTH) / 2;
+                const x = localSlotX + (WAVE_BAR_STEP - WAVE_BAR_WIDTH) / 2;
                 const y = (WAVE_HEIGHT_CSS - barH) / 2;
-                ctx.clearRect(slotIdx * WAVE_BAR_STEP - 0.5, 0, WAVE_BAR_STEP + 1, WAVE_HEIGHT_CSS);
+                ctx.clearRect(localSlotX - 0.5, 0, WAVE_BAR_STEP + 1, WAVE_HEIGHT_CSS);
                 ctx.fillStyle = isLeading ? '#ffffff' : 'rgba(255, 255, 255, 0.92)';
                 fillRoundedBar(ctx, x, y, WAVE_BAR_WIDTH, barH);
               };
 
-              if (resized || liveLastDrawnSlotRef.current < 0) {
-                ctx.clearRect(0, 0, neededCssW, WAVE_HEIGHT_CSS);
-                for (let s = 0; s <= currentSlot; s++) {
+              if (resized || windowShifted || liveLastDrawnSlotRef.current < 0) {
+                ctx.clearRect(0, 0, localNeededW, WAVE_HEIGHT_CSS);
+                const firstVisibleSlot = Math.max(0, Math.floor(windowOffsetCss / WAVE_BAR_STEP));
+                for (let s = firstVisibleSlot; s <= currentSlot; s++) {
                   drawBar(s, s === currentSlot);
                 }
               } else {
@@ -390,7 +417,11 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
         resetLiveRecording() {
           liveSlotPeaksRef.current = [];
           liveCanvasCapacityRef.current = 0;
+          liveWindowOffsetRef.current = 0;
           liveLastDrawnSlotRef.current = -1;
+          if (liveCanvasRef.current) {
+            liveCanvasRef.current.style.transform = 'translateX(0px)';
+          }
           if (liveClipElRef.current) {
             liveClipElRef.current.style.width = '24px';
           }

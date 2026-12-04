@@ -88,6 +88,7 @@ export default function App() {
   const [replacingClipId, setReplacingClipId] = useState<string | null>(null);
 
   const [isRecording, setIsRecording] = useState(false);
+  const [isStartingRecord, setIsStartingRecord] = useState(false);
   const [isProcessingClip, setIsProcessingClip] = useState(false);
 
   const [isPlaying, setIsPlaying] = useState(false);
@@ -129,7 +130,10 @@ export default function App() {
   const wakeLockRef = useRef<ScreenWakeLock | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const liveReplayTimerRef = useRef<number | null>(null);
+  const projectSaveTimerRef = useRef<number | null>(null);
   const recordMutexRef = useRef(false);
+  const stoppingInProgressRef = useRef(false);
+  const pendingStartAfterStopRef = useRef(false);
   const recordingStartedAtMsRef = useRef<number | null>(null);
   const pressStartedRecordingRef = useRef(false);
   const lastPointerActivityAtRef = useRef(0);
@@ -405,6 +409,11 @@ export default function App() {
     return () => {
       active = false;
       if (liveReplayTimerRef.current !== null) window.clearTimeout(liveReplayTimerRef.current);
+      if (projectSaveTimerRef.current !== null) {
+        window.clearTimeout(projectSaveTimerRef.current);
+        projectSaveTimerRef.current = null;
+        if (projectRef.current) void saveProject(projectRef.current);
+      }
       void wakeLockRef.current?.release();
       recorder.dispose();
       player.dispose();
@@ -452,15 +461,23 @@ export default function App() {
     return null;
   }, [clips, playheadTime, isRecording]);
 
-  // Update project metadata and auto-save to IndexedDB
+  // Update project metadata in 0ms UI state and debounce IndexedDB write (100ms) so typing/sliders stay 120fps!
   const handleUpdateProject = useCallback(
     (patch: Partial<Project>) => {
       setProject((prev) => {
         if (!prev) return prev;
         const next: Project = { ...prev, ...patch };
-        void saveProject(next).then(() => {
-          void refreshProjectList();
-        });
+        projectRef.current = next;
+        if (projectSaveTimerRef.current !== null) {
+          window.clearTimeout(projectSaveTimerRef.current);
+        }
+        projectSaveTimerRef.current = window.setTimeout(() => {
+          projectSaveTimerRef.current = null;
+          const latest = projectRef.current ?? next;
+          void saveProject(latest).then(() => {
+            void refreshProjectList();
+          });
+        }, 100);
         return next;
       });
     },
@@ -675,31 +692,26 @@ export default function App() {
     showToast('Abschnitt geteilt');
   }, [splitTarget, project, isRecording, clips, refreshProjectList, showToast]);
 
-  // Start / Stop recording (mutex-protected & single source of truth via recorder.isRecording)
+  // Start / Stop recording (mutex-protected, instant 0ms Stop UI, & queues ultra-fast Stop->Start taps!)
   const handleToggleRecord = useCallback(async () => {
-    if (isProcessingClip || recordMutexRef.current || !project) return;
-    setErrorBanner(null);
+    if (isProcessingClip || !projectRef.current) return;
 
+    // If user taps Record again while previous clip's stop() is still flushing (~100ms),
+    // queue the next take instead of dropping their tap!
+    if (recordMutexRef.current) {
+      if (stoppingInProgressRef.current) {
+        pendingStartAfterStopRef.current = true;
+      }
+      return;
+    }
+
+    setErrorBanner(null);
     const recorder = recorderRef.current;
     if (!recorder) return;
 
-    recordMutexRef.current = true;
-    try {
-      if (recorder.isRecording) {
-        triggerHaptic(10);
-        try {
-          const result = await recorder.stop();
-          setIsRecording(false);
-          void wakeLockRef.current?.release();
-          await finalizeRecordingResult(result, replacingClipIdRef.current);
-        } catch (err) {
-          setIsRecording(false);
-          void wakeLockRef.current?.release();
-          setErrorBanner(translateMicError(err));
-        }
-        return;
-      }
-
+    const startFreshTake = async () => {
+      const currentProj = projectRef.current;
+      if (!currentProj) return;
       playerRef.current?.stop();
       playerRef.current?.cancelPrewarm();
       setLastRemovedClip(null);
@@ -707,23 +719,65 @@ export default function App() {
       timelineRef.current?.resetLiveRecording();
       triggerHaptic(16);
 
+      // Show "Startet …" spinner only if cold mic startup takes > 70ms (warm mic starts in < 2ms!)
+      let startSpinnerTimer: number | null = null;
+      if (!recorder.hasWarmStream) {
+        startSpinnerTimer = window.setTimeout(() => {
+          setIsStartingRecord(true);
+        }, 70);
+      }
+
       try {
         await recorder.start({
-          noiseSuppression: project.audioSettings.noiseReduction,
+          noiseSuppression: currentProj.audioSettings.noiseReduction,
         });
+        if (startSpinnerTimer !== null) window.clearTimeout(startSpinnerTimer);
+        setIsStartingRecord(false);
         recordingStartedAtMsRef.current = performance.now();
         setIsRecording(true);
         void wakeLockRef.current?.acquire();
       } catch (err) {
+        if (startSpinnerTimer !== null) window.clearTimeout(startSpinnerTimer);
+        setIsStartingRecord(false);
         recordingStartedAtMsRef.current = null;
         setIsRecording(false);
         void wakeLockRef.current?.release();
         setErrorBanner(translateMicError(err));
       }
+    };
+
+    recordMutexRef.current = true;
+    try {
+      if (recorder.isRecording) {
+        stoppingInProgressRef.current = true;
+        pendingStartAfterStopRef.current = false;
+        // Update Stop UI in 0ms immediately on finger tap!
+        setIsRecording(false);
+        triggerHaptic(10);
+        try {
+          const result = await recorder.stop();
+          void wakeLockRef.current?.release();
+          await finalizeRecordingResult(result, replacingClipIdRef.current);
+        } catch (err) {
+          void wakeLockRef.current?.release();
+          setErrorBanner(translateMicError(err));
+        } finally {
+          stoppingInProgressRef.current = false;
+        }
+
+        // If user already tapped Record for the next sentence while stop() was flushing, start right away!
+        if (pendingStartAfterStopRef.current) {
+          pendingStartAfterStopRef.current = false;
+          await startFreshTake();
+        }
+        return;
+      }
+
+      await startFreshTake();
     } finally {
       recordMutexRef.current = false;
     }
-  }, [isProcessingClip, project, finalizeRecordingResult]);
+  }, [isProcessingClip, finalizeRecordingResult]);
 
   // Hybrid Tap-OR-Hold Record Button (ZERO accidental instant-stops!):
   // Hold-to-Stop ONLY triggers if you deliberately hold for >= 750ms of ACTUAL recording time
@@ -731,7 +785,15 @@ export default function App() {
   // Also suppresses ALL trailing synthetic browser `click` events after ANY pointerdown/pointerup!
   const handleRecordPointerDown = useCallback(() => {
     lastPointerActivityAtRef.current = performance.now();
-    if (isProcessingClip || recordMutexRef.current || !project) return;
+    if (isProcessingClip || !projectRef.current) return;
+
+    if (recordMutexRef.current) {
+      if (stoppingInProgressRef.current) {
+        pendingStartAfterStopRef.current = true;
+        pressStartedRecordingRef.current = true;
+      }
+      return;
+    }
 
     if (recorderRef.current?.isRecording) {
       recordingStartedAtMsRef.current = null;
@@ -743,7 +805,7 @@ export default function App() {
     recordingStartedAtMsRef.current = null;
     pressStartedRecordingRef.current = true;
     void handleToggleRecord();
-  }, [isProcessingClip, project, handleToggleRecord]);
+  }, [isProcessingClip, handleToggleRecord]);
 
   const handleRecordPointerUp = useCallback(() => {
     lastPointerActivityAtRef.current = performance.now();
@@ -1569,7 +1631,9 @@ export default function App() {
                     : '0 8px 24px rgba(240, 50, 75, 0.35)',
                 }}
               >
-                {isRecording ? (
+                {isStartingRecord ? (
+                  <Loader2 size={28} className="animate-spin" />
+                ) : isRecording ? (
                   <Square size={26} fill="currentColor" className="rounded-xs" />
                 ) : (
                   <Mic size={30} />
@@ -1579,10 +1643,16 @@ export default function App() {
             <span
               className="text-xs font-semibold"
               style={{
-                color: isRecording ? 'var(--accent-red)' : 'var(--text-secondary)',
+                color: isRecording || isStartingRecord ? 'var(--accent-red)' : 'var(--text-secondary)',
               }}
             >
-              {isRecording ? 'Stopp' : replacingClipId ? 'Ersetzen' : 'Aufnehmen'}
+              {isStartingRecord
+                ? 'Startet …'
+                : isRecording
+                  ? 'Stopp'
+                  : replacingClipId
+                    ? 'Ersetzen'
+                    : 'Aufnehmen'}
             </span>
           </div>
 

@@ -129,6 +129,22 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
         const el = new Audio();
         el.setAttribute('playsinline', 'true');
         previewAudioRef.current = el;
+        // Bless element synchronously within user tap before async PCM merge on iOS Safari
+        if (!previewUrlRef.current) {
+          try {
+            el.src =
+              'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+            el.volume = 0.01;
+            const p = el.play();
+            if (p && typeof p.then === 'function') {
+              p.then(() => {
+                if (el.src.startsWith('data:')) el.pause();
+              }).catch(() => {});
+            }
+          } catch {
+            // ignore
+          }
+        }
       }
 
       const pcm = await getMergedPCM();
