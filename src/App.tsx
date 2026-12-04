@@ -38,6 +38,7 @@ import {
   listProjects,
   removeClipAndUpdateProject,
   renameProject,
+  replaceClipAndUpdateProject,
   saveClip,
   saveClipAndUpdateProject,
   saveMultipleClipsAndProject,
@@ -128,6 +129,7 @@ export default function App() {
   const wakeLockRef = useRef<ScreenWakeLock | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const liveReplayTimerRef = useRef<number | null>(null);
+  const recordMutexRef = useRef(false);
   const pressStartMsRef = useRef<number | null>(null);
   const pressStartedRecordingRef = useRef(false);
   const lastPointerDownAtRef = useRef(0);
@@ -237,24 +239,30 @@ export default function App() {
         }
 
         let nextClips: AudioClip[];
+        let savedProject: Project;
         if (replaceTargetId) {
           const targetIdx = currentClips.findIndex((c) => c.id === replaceTargetId);
           if (targetIdx !== -1) {
             nextClips = [...currentClips];
             nextClips[targetIdx] = newClip;
             playerRef.current?.evictBuffer(replaceTargetId);
-            await removeClipAndUpdateProject(currentProject, replaceTargetId, nextClips);
+            savedProject = await replaceClipAndUpdateProject(
+              currentProject,
+              replaceTargetId,
+              newClip,
+              nextClips,
+            );
           } else {
             nextClips = [...currentClips, newClip];
+            savedProject = await saveClipAndUpdateProject(currentProject, newClip, nextClips);
           }
           setReplacingClipId(null);
           setSelectedClipId(newClip.id);
         } else {
           nextClips = [...currentClips, newClip];
           setSelectedClipId(null);
+          savedProject = await saveClipAndUpdateProject(currentProject, newClip, nextClips);
         }
-
-        const savedProject = await saveClipAndUpdateProject(currentProject, newClip, nextClips);
         setClips(nextClips);
         setProject(savedProject);
 
@@ -371,6 +379,15 @@ export default function App() {
       player.dispose();
     };
   }, [finalizeRecordingResult]);
+
+  // Background prewarm of merged WAV mix -> makes tapping "Anhören" 0ms instant & 100% iOS gesture-safe!
+  useEffect(() => {
+    if (isRecording || isLoading || !project || clips.length === 0) return;
+    const timer = window.setTimeout(() => {
+      void playerRef.current?.prewarmMix(clips, project.audioSettings, music);
+    }, 140);
+    return () => window.clearTimeout(timer);
+  }, [clips, project, music, isRecording, isLoading]);
 
   const isScrubbedMidTimeline =
     !isRecording &&
@@ -625,54 +642,59 @@ export default function App() {
     showToast('Abschnitt geteilt');
   }, [splitTarget, project, isRecording, clips, refreshProjectList, showToast]);
 
-  // Start / Stop recording
+  // Start / Stop recording (mutex-protected & single source of truth via recorder.isRecording)
   const handleToggleRecord = useCallback(async () => {
-    if (isProcessingClip || !project) return;
+    if (isProcessingClip || recordMutexRef.current || !project) return;
     setErrorBanner(null);
 
     const recorder = recorderRef.current;
     if (!recorder) return;
 
-    if (isRecording) {
-      triggerHaptic(10);
+    recordMutexRef.current = true;
+    try {
+      if (recorder.isRecording) {
+        triggerHaptic(10);
+        try {
+          const result = await recorder.stop();
+          setIsRecording(false);
+          void wakeLockRef.current?.release();
+          await finalizeRecordingResult(result, replacingClipIdRef.current);
+        } catch (err) {
+          setIsRecording(false);
+          void wakeLockRef.current?.release();
+          setErrorBanner(translateMicError(err));
+        }
+        return;
+      }
+
+      playerRef.current?.stop();
+      setLastRemovedClip(null);
+      setMusicSelected(false);
+      timelineRef.current?.resetLiveRecording();
+      triggerHaptic(16);
+
       try {
-        const result = await recorder.stop();
-        setIsRecording(false);
-        void wakeLockRef.current?.release();
-        await finalizeRecordingResult(result, replacingClipId);
+        await recorder.start({
+          noiseSuppression: project.audioSettings.noiseReduction,
+        });
+        setIsRecording(true);
+        void wakeLockRef.current?.acquire();
       } catch (err) {
         setIsRecording(false);
         void wakeLockRef.current?.release();
         setErrorBanner(translateMicError(err));
       }
-      return;
+    } finally {
+      recordMutexRef.current = false;
     }
-
-    playerRef.current?.stop();
-    setLastRemovedClip(null);
-    setMusicSelected(false);
-    timelineRef.current?.resetLiveRecording();
-    triggerHaptic(16);
-
-    try {
-      await recorder.start({
-        noiseSuppression: project.audioSettings.noiseReduction,
-      });
-      setIsRecording(true);
-      void wakeLockRef.current?.acquire();
-    } catch (err) {
-      setIsRecording(false);
-      void wakeLockRef.current?.release();
-      setErrorBanner(translateMicError(err));
-    }
-  }, [isProcessingClip, project, isRecording, finalizeRecordingResult, replacingClipId]);
+  }, [isProcessingClip, project, finalizeRecordingResult]);
 
   // Hybrid Tap-OR-Hold Record Button (100% iOS gesture-safe!)
   const handleRecordPointerDown = useCallback(() => {
-    if (isProcessingClip || !project) return;
+    if (isProcessingClip || recordMutexRef.current || !project) return;
     lastPointerDownAtRef.current = performance.now();
 
-    if (isRecording) {
+    if (recorderRef.current?.isRecording) {
       pressStartMsRef.current = null;
       pressStartedRecordingRef.current = false;
       void handleToggleRecord();
@@ -682,7 +704,7 @@ export default function App() {
     pressStartMsRef.current = performance.now();
     pressStartedRecordingRef.current = true;
     void handleToggleRecord();
-  }, [isRecording, isProcessingClip, project, handleToggleRecord]);
+  }, [isProcessingClip, project, handleToggleRecord]);
 
   const handleRecordPointerUp = useCallback(() => {
     if (!pressStartedRecordingRef.current || pressStartMsRef.current === null) return;
@@ -946,12 +968,17 @@ export default function App() {
         trimEnd,
       };
       const nextClips = clips.map((c) => (c.id === updatedClip.id ? updatedClip : c));
+      const nextTotal = nextClips.reduce((sum, c) => sum + getClipEffectiveDuration(c), 0);
       setClips(nextClips);
+      if (livePlayheadRef.current > nextTotal) {
+        livePlayheadRef.current = nextTotal;
+        setPlayheadTime(nextTotal);
+      }
 
       await saveClip(updatedClip);
       const updatedProject = await saveProject({
         ...project,
-        totalDuration: nextClips.reduce((sum, c) => sum + getClipEffectiveDuration(c), 0),
+        totalDuration: nextTotal,
       });
       setProject(updatedProject);
       void refreshProjectList();
@@ -1021,6 +1048,11 @@ export default function App() {
       setProjects(remaining);
 
       if (project?.id === projectId) {
+        playerRef.current?.stop();
+        playerRef.current?.clearCache();
+        setSelectedClipId(null);
+        setMusicSelected(false);
+        setReplacingClipId(null);
         if (remaining.length > 0) {
           const next = remaining[0];
           const [nextClips, nextMusic] = await Promise.all([
@@ -1031,6 +1063,9 @@ export default function App() {
           setClips(nextClips);
           setMusic(nextMusic);
           setLastProjectId(next.id);
+          const nextTotal = nextClips.reduce((sum, c) => sum + getClipEffectiveDuration(c), 0);
+          livePlayheadRef.current = nextTotal;
+          setPlayheadTime(nextTotal);
         } else {
           const fresh = createDefaultProject('Neues Voiceover');
           await saveProject(fresh);
@@ -1039,6 +1074,8 @@ export default function App() {
           setMusic(null);
           setProjects([fresh]);
           setLastProjectId(fresh.id);
+          livePlayheadRef.current = 0;
+          setPlayheadTime(0);
         }
       }
       showToast('Projekt gelöscht');

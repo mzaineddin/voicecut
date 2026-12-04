@@ -106,12 +106,22 @@ export async function encodeM4aBlob(pcm: PCMData, bitrate = 192000): Promise<Blo
   const numberOfChannels = Math.min(2, pcm.channels.length);
   const sampleRate = pcm.sampleRate;
 
-  const support = await AudioEncoder.isConfigSupported({
+  let chosenBitrate = bitrate;
+  let support = await AudioEncoder.isConfigSupported({
     codec: 'mp4a.40.2',
     sampleRate,
     numberOfChannels,
-    bitrate,
+    bitrate: chosenBitrate,
   });
+  if (!support.supported && chosenBitrate !== 128000) {
+    chosenBitrate = 128000;
+    support = await AudioEncoder.isConfigSupported({
+      codec: 'mp4a.40.2',
+      sampleRate,
+      numberOfChannels,
+      bitrate: chosenBitrate,
+    });
+  }
   if (!support.supported) {
     throw new Error('AAC/M4A-Kodierung wird von diesem Browser nicht unterstützt. Bitte nutze WAV oder MP3.');
   }
@@ -142,7 +152,7 @@ export async function encodeM4aBlob(pcm: PCMData, bitrate = 192000): Promise<Blo
     codec: 'mp4a.40.2',
     sampleRate,
     numberOfChannels,
-    bitrate,
+    bitrate: chosenBitrate,
   });
 
   const frameChunkSize = 4096;

@@ -186,6 +186,27 @@ export async function saveClipAndUpdateProject(
   return saveMultipleClipsAndProject(project, [clip], allClips);
 }
 
+export async function replaceClipAndUpdateProject(
+  project: Project,
+  oldClipId: string,
+  newClip: AudioClip,
+  allClips: AudioClip[],
+): Promise<Project> {
+  const db = await getDB();
+  const tx = db.transaction(['clips', 'projects'], 'readwrite');
+  await tx.objectStore('clips').delete(oldClipId);
+  await tx.objectStore('clips').put(newClip);
+  const updatedProject: Project = hydrateProject({
+    ...project,
+    clipIds: allClips.map((c) => c.id),
+    totalDuration: allClips.reduce((sum, c) => sum + getClipEffectiveDuration(c), 0),
+    updatedAt: Date.now(),
+  });
+  await tx.objectStore('projects').put(updatedProject);
+  await tx.done;
+  return updatedProject;
+}
+
 export async function removeClipAndUpdateProject(
   project: Project,
   clipIdToRemove: string,

@@ -38,7 +38,8 @@ export async function blobToArrayBuffer(blob: Blob): Promise<ArrayBuffer> {
 }
 
 /**
- * Decodes an audio Blob into an AudioBuffer with Safari callback fallback support.
+ * Decodes an audio Blob into an AudioBuffer with Safari callback fallback + 10s safety timeout
+ * so a corrupted or truncated audio blob can NEVER hang the app.
  */
 export async function decodeBlobToAudioBuffer(
   blob: Blob,
@@ -46,21 +47,38 @@ export async function decodeBlobToAudioBuffer(
 ): Promise<AudioBuffer> {
   const ctx = audioContext ?? getSharedAudioContext();
   const arrayBuffer = await blobToArrayBuffer(blob);
-  // Copy buffer because decodeAudioData detaches the ArrayBuffer in some browsers
   const bufferCopy = arrayBuffer.slice(0);
 
   return new Promise<AudioBuffer>((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        reject(new Error('Zeitüberschreitung beim Dekodieren der Audiodatei.'));
+      }
+    }, 10000);
+
+    const finishOk = (decoded: AudioBuffer) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(decoded);
+    };
+
+    const finishErr = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(err instanceof Error ? err : new Error('Audio konnte nicht dekodiert werden.'));
+    };
+
     try {
-      const maybePromise = ctx.decodeAudioData(
-        bufferCopy,
-        (decoded) => resolve(decoded),
-        (err) => reject(err ?? new Error('Audio konnte nicht dekodiert werden.')),
-      );
+      const maybePromise = ctx.decodeAudioData(bufferCopy, finishOk, finishErr);
       if (maybePromise && typeof maybePromise.then === 'function') {
-        maybePromise.then(resolve).catch(reject);
+        maybePromise.then(finishOk).catch(finishErr);
       }
     } catch (err) {
-      reject(err);
+      finishErr(err);
     }
   });
 }
@@ -478,6 +496,7 @@ export async function mergeClipsToPCM(
   settings?: Partial<AudioEnhancementSettings>,
   targetSampleRate = 44100,
   music?: BackgroundMusic | null,
+  decodeCtx?: AudioContext,
 ): Promise<PCMData> {
   if (clips.length === 0) {
     return {
@@ -495,7 +514,7 @@ export async function mergeClipsToPCM(
     const clip = clips[i];
     let audioBuffer = bufferCache?.get(clip.id);
     if (!audioBuffer) {
-      audioBuffer = await decodeBlobToAudioBuffer(clip.blob);
+      audioBuffer = await decodeBlobToAudioBuffer(clip.blob, decodeCtx);
       bufferCache?.set(clip.id, audioBuffer);
     }
 
@@ -513,7 +532,7 @@ export async function mergeClipsToPCM(
   if (music && music.volume > 0.001 && result.length > 0) {
     let musicBuf = bufferCache?.get(music.id);
     if (!musicBuf) {
-      musicBuf = await decodeBlobToAudioBuffer(music.blob);
+      musicBuf = await decodeBlobToAudioBuffer(music.blob, decodeCtx);
       bufferCache?.set(music.id, musicBuf);
     }
     const { samples: musicMono, sampleRate: musicSr } = extractTrimmedMono(

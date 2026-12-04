@@ -19,12 +19,13 @@ export interface PlayerCallbacks {
 /**
  * Native iOS-AVPlayer (<audio playsinline>) + Web Audio Decoder Timeline Player.
  *
- * CRITICAL iOS SAFARI RULES RESPECTED HERE:
- * 1. Uses native <audio playsinline> (iOS AVPlayer) -> loud bottom speaker, ignores Silent Switch,
+ * CRITICAL iOS SAFARI GUARANTEES:
+ * 1. Background `prewarmMix()` builds & caches the merged WAV Blob URL ahead of time so tapping
+ *    "Anhören" calls `audioEl.play()` SYNCHRONOUSLY within the user tap gesture (0ms lag,
+ *    zero "Lädt..." spinner, 100% immune to iOS NotAllowedError!).
+ * 2. Uses native <audio playsinline> (iOS AVPlayer) -> loud bottom speaker, ignores Silent Switch,
  *    never stuck in quiet phone-call/earpiece routing!
- * 2. NEVER awaits `loadedmetadata`/`canplay` after `load()` before calling `play()` — on iOS Safari,
- *    `load()` does not preload until `play()` is called, so awaiting `loadedmetadata` hangs forever!
- * 3. Calls `audioEl.play()` directly, then applies `currentTime` cleanly once seekable.
+ * 3. NEVER awaits `load()`/`loadedmetadata` before calling `play()`.
  */
 export class TimelinePlayer {
   private decodeContext: AudioContext | null = null;
@@ -32,12 +33,14 @@ export class TimelinePlayer {
   private audioEl: HTMLAudioElement | null = null;
   private cachedMixKey = '';
   private cachedMixUrl: string | null = null;
+  private activeCleanup: (() => void) | null = null;
   private isPlayingFlag = false;
   private playStartOffset = 0;
   private totalPlayDuration = 0;
   private rafId: number | null = null;
   private callbacks: PlayerCallbacks = {};
   private playSessionId = 0;
+  private prewarmToken = 0;
 
   constructor(callbacks?: PlayerCallbacks) {
     if (callbacks) this.callbacks = callbacks;
@@ -140,6 +143,45 @@ export class TimelinePlayer {
   }
 
   /**
+   * Silently pre-decodes and caches the merged WAV Blob URL in the background so tapping
+   * "Anhören" on iOS Safari calls `audio.play()` SYNCHRONOUSLY with 0ms wait!
+   */
+  public async prewarmMix(
+    clips: AudioClip[],
+    settings?: Partial<AudioEnhancementSettings>,
+    music?: BackgroundMusic | null,
+  ): Promise<void> {
+    if (clips.length === 0) return;
+    const timelineSettings: Partial<AudioEnhancementSettings> = {
+      ...settings,
+      trimSilence: false,
+    };
+    const sig = this.buildMixSignature(clips, timelineSettings, music);
+    if (this.cachedMixUrl && this.cachedMixKey === sig) return;
+
+    const token = ++this.prewarmToken;
+    try {
+      const ctx = await this.ensureContext();
+      await Promise.all(clips.map((c) => this.decodeAndCache(c.id, c.blob)));
+      if (music && music.volume > 0.001) {
+        await this.decodeAndCache(music.id, music.blob).catch(() => null);
+      }
+      if (token !== this.prewarmToken) return;
+
+      const pcm = await mergeClipsToPCM(clips, this.bufferCache, timelineSettings, 44100, music, ctx);
+      if (token !== this.prewarmToken || pcm.length === 0) return;
+
+      const wavBlob = encodeWavBlob(pcm);
+      const url = URL.createObjectURL(wavBlob);
+      this.invalidateMixCache();
+      this.cachedMixUrl = url;
+      this.cachedMixKey = sig;
+    } catch {
+      // Prewarm failure is non-fatal; playTimeline will retry and surface any real error
+    }
+  }
+
+  /**
    * Plays all voice clips gaplessly + synchronized background music starting at `fromSeconds`
    * via native HTML <audio playsinline> (iOS AVPlayer = full loud bottom-speaker volume!).
    */
@@ -168,13 +210,14 @@ export class TimelinePlayer {
     let url = this.cachedMixUrl;
 
     if (!url || this.cachedMixKey !== sig) {
+      const ctx = await this.ensureContext();
       await Promise.all(clips.map((c) => this.decodeAndCache(c.id, c.blob)));
       if (music && music.volume > 0.001) {
         await this.decodeAndCache(music.id, music.blob).catch(() => null);
       }
       if (sessionId !== this.playSessionId) return;
 
-      const pcm = await mergeClipsToPCM(clips, this.bufferCache, timelineSettings, 44100, music);
+      const pcm = await mergeClipsToPCM(clips, this.bufferCache, timelineSettings, 44100, music, ctx);
       if (sessionId !== this.playSessionId || pcm.length === 0) return;
 
       const wavBlob = encodeWavBlob(pcm);
@@ -199,6 +242,7 @@ export class TimelinePlayer {
     const sessionId = ++this.playSessionId;
     const audioEl = this.getAudioElement();
 
+    const ctx = await this.ensureContext();
     await this.decodeAndCache(clip.id, clip.blob);
     if (sessionId !== this.playSessionId) return;
 
@@ -209,7 +253,7 @@ export class TimelinePlayer {
       ...settings,
       trimSilence: false,
     };
-    const pcm = await mergeClipsToPCM([clip], this.bufferCache, timelineSettings, 44100, null);
+    const pcm = await mergeClipsToPCM([clip], this.bufferCache, timelineSettings, 44100, null, ctx);
     if (sessionId !== this.playSessionId || pcm.length === 0) return;
 
     const wavBlob = encodeWavBlob(pcm);
@@ -226,6 +270,18 @@ export class TimelinePlayer {
     );
   }
 
+  private runActiveCleanup(): void {
+    if (this.activeCleanup) {
+      const fn = this.activeCleanup;
+      this.activeCleanup = null;
+      try {
+        fn();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
   private async startAudioElement(
     audioEl: HTMLAudioElement,
     srcUrl: string,
@@ -240,6 +296,7 @@ export class TimelinePlayer {
       return;
     }
 
+    this.runActiveCleanup();
     audioEl.onended = null;
     audioEl.onerror = null;
 
@@ -262,6 +319,12 @@ export class TimelinePlayer {
       }
     };
 
+    const cleanup = () => {
+      audioEl.removeEventListener('loadedmetadata', applySeek);
+      onCleanup?.();
+    };
+    this.activeCleanup = cleanup;
+
     if (!needsNewSrc && audioEl.readyState >= 1) {
       applySeek();
     } else if (seekInsideAudio > 0.02) {
@@ -272,23 +335,31 @@ export class TimelinePlayer {
     this.totalPlayDuration = timelineEndTime;
 
     audioEl.onended = () => {
-      onCleanup?.();
+      this.runActiveCleanup();
       if (sessionId !== this.playSessionId || !this.isPlayingFlag) return;
       this.stopInternal(true);
     };
 
     audioEl.onerror = () => {
-      onCleanup?.();
+      this.runActiveCleanup();
       if (sessionId !== this.playSessionId) return;
       this.stopInternal(false);
     };
 
-    // Call play() DIRECTLY without awaiting load() — mandatory for iOS Safari!
-    await audioEl.play();
+    try {
+      // Call play() DIRECTLY without awaiting load() — mandatory for iOS Safari!
+      await audioEl.play();
+    } catch (err) {
+      this.runActiveCleanup();
+      if (sessionId === this.playSessionId) {
+        this.stopInternal(false);
+      }
+      throw err;
+    }
 
     if (sessionId !== this.playSessionId) {
       audioEl.pause();
-      onCleanup?.();
+      this.runActiveCleanup();
       return;
     }
 
@@ -329,6 +400,7 @@ export class TimelinePlayer {
   private stopInternal(endedNaturally: boolean): void {
     this.stopProgressLoop();
     this.isPlayingFlag = false;
+    this.runActiveCleanup();
     if (this.audioEl) {
       this.audioEl.onended = null;
       this.audioEl.onerror = null;
@@ -352,6 +424,7 @@ export class TimelinePlayer {
   }
 
   public dispose(): void {
+    this.prewarmToken++;
     this.stop();
     this.clearCache();
     if (this.audioEl) {

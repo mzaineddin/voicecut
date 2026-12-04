@@ -250,8 +250,10 @@ export class VoiceRecorder {
     };
 
     recorder.onerror = () => {
+      document.removeEventListener('visibilitychange', this.boundVisibilityHandler);
       this.stopMeterLoop();
       this.isRecordingFlag = false;
+      this.releaseStream();
       const reject = this.stopPromiseRejecter;
       this.stopPromiseResolver = null;
       this.stopPromiseRejecter = null;
@@ -285,8 +287,37 @@ export class VoiceRecorder {
 
     const recorder = this.mediaRecorder;
     return new Promise<RecordingResult>((resolve, reject) => {
-      this.stopPromiseResolver = resolve;
-      this.stopPromiseRejecter = reject;
+      let settled = false;
+      const fallbackTimer = window.setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        this.stopMeterLoop();
+        this.isRecordingFlag = false;
+        this.releaseStream();
+        this.stopPromiseResolver = null;
+        this.stopPromiseRejecter = null;
+        const elapsed = Math.max(0.05, (performance.now() - this.startTimeMs) / 1000);
+        const blob = new Blob(this.chunks, { type: this.activeMimeType || 'audio/webm' });
+        resolve({
+          blob,
+          mimeType: this.activeMimeType || 'audio/webm',
+          approxDuration: elapsed,
+          livePeaks: this.livePeaks.length > 0 ? [...this.livePeaks] : [0.15],
+        });
+      }, 3500);
+
+      this.stopPromiseResolver = (res) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(fallbackTimer);
+        resolve(res);
+      };
+      this.stopPromiseRejecter = (err) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(fallbackTimer);
+        reject(err);
+      };
 
       try {
         if (recorder.state !== 'inactive') {
@@ -294,9 +325,10 @@ export class VoiceRecorder {
         } else {
           this.stopMeterLoop();
           this.isRecordingFlag = false;
+          this.releaseStream();
           const elapsed = Math.max(0.05, (performance.now() - this.startTimeMs) / 1000);
           const blob = new Blob(this.chunks, { type: this.activeMimeType || 'audio/webm' });
-          resolve({
+          this.stopPromiseResolver?.({
             blob,
             mimeType: this.activeMimeType || 'audio/webm',
             approxDuration: elapsed,
@@ -306,7 +338,10 @@ export class VoiceRecorder {
       } catch (err) {
         this.isRecordingFlag = false;
         this.stopMeterLoop();
-        reject(err instanceof Error ? err : new Error('Aufnahme konnte nicht gestoppt werden.'));
+        this.releaseStream();
+        this.stopPromiseRejecter?.(
+          err instanceof Error ? err : new Error('Aufnahme konnte nicht gestoppt werden.'),
+        );
       }
     });
   }
