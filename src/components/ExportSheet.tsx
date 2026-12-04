@@ -128,9 +128,6 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
       if (!previewAudioRef.current) {
         const el = new Audio();
         el.setAttribute('playsinline', 'true');
-        el.src = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
-        const p = el.play();
-        if (p && typeof p.catch === 'function') p.catch(() => {});
         previewAudioRef.current = el;
       }
 
