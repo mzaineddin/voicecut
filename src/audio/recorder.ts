@@ -184,7 +184,9 @@ export class VoiceRecorder {
   public async start(options?: { noiseSuppression?: boolean }): Promise<void> {
     if (this.isRecordingFlag) return;
 
-    // Do NOT force navigator.audioSession.type = 'play-and-record' (triggers iOS Call/Anruf earpiece!)
+    // Reset iOS audioSession from 'playback' back to 'auto' before getUserMedia()
+    // (otherwise iOS throws "Audio session category is not compatible with audio capture"!)
+    setIOSAudioSession('auto');
     const noiseSuppression = Boolean(options?.noiseSuppression);
     const stream = await this.ensureStream(noiseSuppression);
 

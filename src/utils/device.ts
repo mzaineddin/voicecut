@@ -64,7 +64,7 @@ interface NavigatorWithAudioSession {
  * - 'playback' routes sound to the LOUD bottom iPhone speaker and ignores the side Silent Switch!
  * - 'play-and-record' enables microphone capture during recording.
  */
-export function setIOSAudioSession(mode: 'playback' | 'play-and-record'): void {
+export function setIOSAudioSession(mode: 'auto' | 'playback' | 'play-and-record'): void {
   try {
     if (typeof navigator === 'undefined') return;
     const nav = navigator as unknown as NavigatorWithAudioSession;
