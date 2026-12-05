@@ -237,9 +237,10 @@ export class VoiceRecorder {
       }
     }
 
+    const sessionChunks: Blob[] = [];
     this.mediaRecorder = recorder;
     this.activeMimeType = recorder.mimeType || mimeType || 'audio/webm';
-    this.chunks = [];
+    this.chunks = sessionChunks;
     this.livePeaks = [];
     this.interruptionHandled = false;
     this.startTimeMs = performance.now();
@@ -248,7 +249,7 @@ export class VoiceRecorder {
 
     recorder.ondataavailable = (ev: BlobEvent) => {
       if (ev.data && ev.data.size > 0) {
-        this.chunks.push(ev.data);
+        sessionChunks.push(ev.data);
       }
     };
 
@@ -266,7 +267,7 @@ export class VoiceRecorder {
 
       const elapsed = Math.max(0.05, (performance.now() - this.startTimeMs) / 1000);
       const finalMime = recorder.mimeType || this.activeMimeType || 'audio/webm';
-      const blob = new Blob(this.chunks, { type: finalMime });
+      const blob = new Blob(sessionChunks, { type: finalMime });
       const result: RecordingResult = {
         blob,
         mimeType: finalMime,

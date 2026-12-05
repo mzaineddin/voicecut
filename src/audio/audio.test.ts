@@ -97,9 +97,31 @@ describe('VoiceCut Audio Processor & Exporter', () => {
     combined.set(speech, leadingSilence.length);
 
     const trimmed = trimSilenceFromSamples(combined, sr);
-    // Should be close to 0.4s + ~0.06s safety edge padding, significantly shorter than 1.4s
-    expect(trimmed.length).toBeLessThan(sr * 0.6);
+    // Should be close to 0.4s + ~0.14s safety edge padding, significantly shorter than 1.4s
+    expect(trimmed.length).toBeLessThan(sr * 0.65);
     expect(trimmed.length).toBeGreaterThan(sr * 0.35);
+  });
+
+  it('preserves quiet raw iPhone speech and normal pauses in a 48s recording without mangling to 12s', () => {
+    const sr = 16000;
+    const totalSec = 48;
+    const signal = new Float32Array(sr * totalSec);
+    // Simulate quiet raw iPhone MEMS mic speech (soft syllables amp 0.012, normal amp 0.035)
+    // with natural 250ms word pauses every 1.2s + one 2.0s dead pause in the middle
+    for (let s = 0; s < totalSec; s++) {
+      if (s === 23 || s === 24) continue; // 2.0s long dead pause
+      const base = s * sr;
+      for (let i = 0; i < Math.round(sr * 0.78); i++) {
+        // Alternate softer (0.012) and louder (0.04) syllables
+        const amp = s % 2 === 0 ? 0.012 : 0.04;
+        signal[base + i] = amp * Math.sin((2 * Math.PI * 240 * i) / sr);
+      }
+    }
+
+    const pcm = stitchSegmentsGapless([signal], sr, { trimSilence: true });
+    // Must preserve all 46s of speech + natural 220ms pauses, only tightening the 2.0s dead pause!
+    expect(pcm.duration).toBeGreaterThan(44);
+    expect(pcm.duration).toBeLessThan(47.2);
   });
 
   it('normalizes quiet audio without clipping past 0.90', () => {

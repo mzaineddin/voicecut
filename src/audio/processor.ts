@@ -184,19 +184,20 @@ export function applyNoiseReduction(samples: Float32Array, sampleRate: number): 
 }
 
 /**
- * Removes unnecessary leading/trailing silence and tightens long internal pauses (> 380ms -> 110ms)
- * without clipping speech consonants.
+ * Gently removes dead leading/trailing silence and tightens ONLY genuinely long internal pauses
+ * (> 650ms -> 260ms) using an adaptive speech-relative threshold so quiet raw iPhone mic recordings
+ * NEVER lose soft words, consonants, or syllables!
  */
 export function trimSilenceFromSamples(
   samples: Float32Array,
   sampleRate: number,
-  thresholdLinear = 0.014, // ~ -37 dBFS
+  thresholdLinear?: number,
 ): Float32Array {
   if (samples.length === 0) return samples;
 
-  const windowSize = Math.max(64, Math.floor(sampleRate * 0.01)); // 10ms window
+  const windowSize = Math.max(64, Math.floor(sampleRate * 0.01)); // 10ms frame
   const numFrames = Math.ceil(samples.length / windowSize);
-  const active = new Uint8Array(numFrames);
+  const frameRms = new Float32Array(numFrames);
 
   for (let f = 0; f < numFrames; f++) {
     const start = f * windowSize;
@@ -205,9 +206,30 @@ export function trimSilenceFromSamples(
     for (let i = start; i < end; i++) {
       sumSq += samples[i] * samples[i];
     }
-    const rms = Math.sqrt(sumSq / (end - start));
-    if (rms >= thresholdLinear) {
-      active[f] = 1;
+    frameRms[f] = Math.sqrt(sumSq / (end - start));
+  }
+
+  // Compute adaptive threshold relative to this clip's actual speech level & noise floor
+  let effectiveThreshold = thresholdLinear ?? 0;
+  if (thresholdLinear === undefined) {
+    const sorted = Float32Array.from(frameRms).sort();
+    const noiseFloor = sorted[Math.floor(numFrames * 0.1)] ?? 0;
+    const speechRef = sorted[Math.floor(numFrames * 0.92)] ?? 0;
+    if (speechRef < 0.002) {
+      // Very quiet clip -> keep completely untouched
+      return samples;
+    }
+    // Stay well below quiet speech syllables (-22 dB below speechRef) and above pure room floor
+    effectiveThreshold = Math.max(
+      0.0012,
+      Math.min(0.014, Math.max(noiseFloor * 1.8, speechRef * 0.08)),
+    );
+  }
+
+  const rawActive = new Uint8Array(numFrames);
+  for (let f = 0; f < numFrames; f++) {
+    if (frameRms[f] >= effectiveThreshold) {
+      rawActive[f] = 1;
     }
   }
 
@@ -215,7 +237,7 @@ export function trimSilenceFromSamples(
   let firstActive = -1;
   let lastActive = -1;
   for (let f = 0; f < numFrames; f++) {
-    if (active[f]) {
+    if (rawActive[f]) {
       if (firstActive === -1) firstActive = f;
       lastActive = f;
     }
@@ -224,27 +246,60 @@ export function trimSilenceFromSamples(
   // If entire clip is quieter than threshold, keep original so we never wipe quiet speech
   if (firstActive === -1) return samples;
 
-  // Pad edges by 30ms (3 frames) so plosives/breaths sound natural
-  const edgePadFrames = 3;
-  const trimStartFrame = Math.max(0, firstActive - edgePadFrames);
-  const trimEndFrame = Math.min(numFrames - 1, lastActive + edgePadFrames);
+  // Dilate active speech islands with natural lookahead (60ms) + hangover (100ms)
+  // so stop consonants and soft word endings are NEVER cut!
+  const active = new Uint8Array(numFrames);
+  const lookaheadFrames = 6; // 60ms
+  const hangoverFrames = 10; // 100ms
+  for (let f = 0; f < numFrames; f++) {
+    if (rawActive[f]) {
+      const a = Math.max(0, f - lookaheadFrames);
+      const b = Math.min(numFrames - 1, f + hangoverFrames);
+      for (let k = a; k <= b; k++) active[k] = 1;
+    }
+  }
 
-  // Compress long internal pauses (> 38 frames = 380ms) down to 11 frames (110ms)
-  const maxPauseFrames = 38;
-  const keepPauseFrames = 11;
+  // Pad outer clip edges cleanly (60ms start, 80ms end)
+  const trimStartFrame = Math.max(0, firstActive - 6);
+  const trimEndFrame = Math.min(numFrames - 1, lastActive + 8);
+
+  // ONLY tighten genuinely long internal dead-air pauses (> 650ms) down to 260ms!
+  // Short natural pauses (<= 650ms) are kept 100% intact.
+  const maxPauseFrames = 65;
+  const keepPauseFrames = 26;
   const keepSegments: Array<[number, number]> = [];
-  let silentRun = 0;
 
-  for (let f = trimStartFrame; f <= trimEndFrame; f++) {
+  let f = trimStartFrame;
+  while (f <= trimEndFrame) {
     if (active[f]) {
-      silentRun = 0;
-      keepSegments.push([f * windowSize, Math.min(samples.length, (f + 1) * windowSize)]);
+      const runStart = f;
+      while (f <= trimEndFrame && active[f]) f++;
+      keepSegments.push([
+        runStart * windowSize,
+        Math.min(samples.length, f * windowSize),
+      ]);
     } else {
-      silentRun++;
-      if (silentRun <= keepPauseFrames) {
-        keepSegments.push([f * windowSize, Math.min(samples.length, (f + 1) * windowSize)]);
-      } else if (silentRun === maxPauseFrames) {
-        // Keep dropping frames beyond threshold
+      const runStart = f;
+      while (f <= trimEndFrame && !active[f]) f++;
+      const runLen = f - runStart;
+      if (runLen <= maxPauseFrames) {
+        // Natural pause -> keep completely untouched
+        keepSegments.push([
+          runStart * windowSize,
+          Math.min(samples.length, f * windowSize),
+        ]);
+      } else {
+        // Long dead pause -> keep half of keepPauseFrames at start + half at end
+        const headKeep = Math.floor(keepPauseFrames / 2);
+        const tailKeep = keepPauseFrames - headKeep;
+        keepSegments.push([
+          runStart * windowSize,
+          Math.min(samples.length, (runStart + headKeep) * windowSize),
+        ]);
+        keepSegments.push([
+          (f - tailKeep) * windowSize,
+          Math.min(samples.length, f * windowSize),
+        ]);
       }
     }
   }
@@ -252,8 +307,9 @@ export function trimSilenceFromSamples(
   // Merge adjacent segments
   const merged: Array<[number, number]> = [];
   for (const seg of keepSegments) {
-    if (merged.length > 0 && merged[merged.length - 1][1] === seg[0]) {
-      merged[merged.length - 1][1] = seg[1];
+    if (seg[1] <= seg[0]) continue;
+    if (merged.length > 0 && merged[merged.length - 1][1] >= seg[0]) {
+      merged[merged.length - 1][1] = Math.max(merged[merged.length - 1][1], seg[1]);
     } else {
       merged.push(seg);
     }
@@ -264,15 +320,23 @@ export function trimSilenceFromSamples(
 
   const out = new Float32Array(totalLen);
   let offset = 0;
-  const fadeSamples = Math.min(Math.floor(sampleRate * 0.004), 176); // 4ms anti-click micro-fade
+  const fadeSamples = Math.min(Math.floor(sampleRate * 0.008), 384); // 8ms smooth anti-click splice
 
-  for (const [start, end] of merged) {
+  for (let segIdx = 0; segIdx < merged.length; segIdx++) {
+    const [start, end] = merged[segIdx];
     const len = end - start;
     out.set(samples.subarray(start, end), offset);
-    if (offset > 0 && len > fadeSamples * 2) {
-      for (let i = 0; i < fadeSamples; i++) {
-        const t = i / fadeSamples;
-        out[offset + i] *= t;
+    if (len > fadeSamples * 2) {
+      if (segIdx > 0) {
+        for (let i = 0; i < fadeSamples; i++) {
+          out[offset + i] *= i / fadeSamples;
+        }
+      }
+      if (segIdx < merged.length - 1) {
+        const tailStart = offset + len - fadeSamples;
+        for (let i = 0; i < fadeSamples; i++) {
+          out[tailStart + i] *= 1 - i / fadeSamples;
+        }
       }
     }
     offset += len;

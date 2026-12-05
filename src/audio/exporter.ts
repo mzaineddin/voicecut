@@ -174,6 +174,9 @@ export async function encodeM4aBlob(pcm: PCMData, bitrate = 192000): Promise<Blo
     });
     encoder.encode(audioData);
     audioData.close();
+    if (encoder.encodeQueueSize > 16) {
+      await new Promise((r) => setTimeout(r, 4));
+    }
   }
 
   await encoder.flush();
@@ -289,6 +292,9 @@ export async function encodeMp4BlackVideoBlob(pcm: PCMData, audioBitrate = 19200
     });
     videoEncoder.encode(frame, { keyFrame: f % (fps * 2) === 0 });
     frame.close();
+    if (videoEncoder.encodeQueueSize > 12) {
+      await new Promise((r) => setTimeout(r, 4));
+    }
   }
 
   const frameChunkSize = 4096;
@@ -310,6 +316,9 @@ export async function encodeMp4BlackVideoBlob(pcm: PCMData, audioBitrate = 19200
     });
     audioEncoder.encode(audioData);
     audioData.close();
+    if (audioEncoder.encodeQueueSize > 16) {
+      await new Promise((r) => setTimeout(r, 4));
+    }
   }
 
   await Promise.all([videoEncoder.flush(), audioEncoder.flush()]);
