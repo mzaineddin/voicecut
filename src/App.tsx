@@ -16,6 +16,8 @@ import {
 } from 'lucide-react';
 import {
   getClipEffectiveDuration,
+  getClipGapBefore,
+  getClipTimelineSpan,
   VOICE_PRESET_INFO,
   type AudioClip,
   type AudioEnhancementSettings,
@@ -89,6 +91,7 @@ export default function App() {
 
   const [isRecording, setIsRecording] = useState(false);
   const [isStartingRecord, setIsStartingRecord] = useState(false);
+  const [pendingGapBefore, setPendingGapBefore] = useState(0);
   const [isProcessingClip, setIsProcessingClip] = useState(false);
 
   const [isPlaying, setIsPlaying] = useState(false);
@@ -144,6 +147,7 @@ export default function App() {
   const replacingClipIdRef = useRef<string | null>(null);
   const savedTotalDurationRef = useRef(0);
   const livePlayheadRef = useRef(0);
+  const pendingGapBeforeRef = useRef(0);
 
   projectRef.current = project;
   clipsRef.current = clips;
@@ -192,7 +196,7 @@ export default function App() {
   }, []);
 
   const savedTotalDuration = useMemo(
-    () => clips.reduce((sum, clip) => sum + getClipEffectiveDuration(clip), 0),
+    () => clips.reduce((sum, clip) => sum + getClipTimelineSpan(clip), 0),
     [clips],
   );
   savedTotalDurationRef.current = savedTotalDuration;
@@ -213,6 +217,10 @@ export default function App() {
       if (micMeterBarRef.current) micMeterBarRef.current.style.width = '0%';
 
       // 1. Add clip IMMEDIATELY using approxDuration + livePeaks -> 0ms wait before next sentence!
+      const capturedGap = replaceTargetId ? 0 : pendingGapBeforeRef.current;
+      pendingGapBeforeRef.current = 0;
+      setPendingGapBefore(0);
+
       const newClip: AudioClip = {
         id: createId('clip'),
         projectId: currentProject.id,
@@ -223,6 +231,7 @@ export default function App() {
         trimEnd: result.approxDuration,
         peaks: result.livePeaks,
         createdAt: Date.now(),
+        gapBefore: capturedGap > 0.05 ? capturedGap : undefined,
       };
 
       let nextClips: AudioClip[];
@@ -230,7 +239,10 @@ export default function App() {
         const targetIdx = currentClips.findIndex((c) => c.id === replaceTargetId);
         if (targetIdx !== -1) {
           nextClips = [...currentClips];
-          nextClips[targetIdx] = newClip;
+          nextClips[targetIdx] = {
+            ...newClip,
+            gapBefore: currentClips[targetIdx].gapBefore,
+          };
           playerRef.current?.evictBuffer(replaceTargetId);
         } else {
           nextClips = [...currentClips, newClip];
@@ -244,7 +256,7 @@ export default function App() {
 
       clipsRef.current = nextClips;
       setClips(nextClips);
-      const immediateTotal = nextClips.reduce((sum, c) => sum + getClipEffectiveDuration(c), 0);
+      const immediateTotal = nextClips.reduce((sum, c) => sum + getClipTimelineSpan(c), 0);
       savedTotalDurationRef.current = immediateTotal;
       livePlayheadRef.current = immediateTotal;
       setPlayheadTime(immediateTotal);
@@ -304,7 +316,7 @@ export default function App() {
 
           const latestProj = projectRef.current;
           if (latestProj && latestProj.id === currentProject.id) {
-            const exactTotal = updatedList.reduce((sum, c) => sum + getClipEffectiveDuration(c), 0);
+            const exactTotal = updatedList.reduce((sum, c) => sum + getClipTimelineSpan(c), 0);
             savedTotalDurationRef.current = exactTotal;
             if (!recorderRef.current?.isRecording && !playerRef.current?.isPlaying) {
               livePlayheadRef.current = exactTotal;
@@ -334,7 +346,7 @@ export default function App() {
         if (timerElRef.current) {
           const total = replacingClipIdRef.current
             ? elapsed
-            : savedTotalDurationRef.current + elapsed;
+            : savedTotalDurationRef.current + pendingGapBeforeRef.current + elapsed;
           timerElRef.current.textContent = formatTimeCentis(total);
         }
         if (micMeterBarRef.current) {
@@ -391,7 +403,7 @@ export default function App() {
         setClips(initial.clips);
         setMusic(initial.music);
         setProjects(allProjects);
-        const total = initial.clips.reduce((s, c) => s + getClipEffectiveDuration(c), 0);
+        const total = initial.clips.reduce((s, c) => s + getClipTimelineSpan(c), 0);
         livePlayheadRef.current = total;
         setPlayheadTime(total);
       } catch (err) {
@@ -436,7 +448,7 @@ export default function App() {
     !isPlaying &&
     clips.length > 0 &&
     savedTotalDuration > 0.25 &&
-    playheadTime < savedTotalDuration - 0.12;
+    (playheadTime < savedTotalDuration - 0.12 || playheadTime > savedTotalDuration + 0.15);
 
   const displayedTotalDuration = isPlaying || isScrubbedMidTimeline ? playheadTime : savedTotalDuration;
 
@@ -451,6 +463,7 @@ export default function App() {
     if (isRecording || clips.length === 0) return null;
     let cursor = 0;
     for (let i = 0; i < clips.length; i++) {
+      cursor += getClipGapBefore(clips[i]);
       const dur = getClipEffectiveDuration(clips[i]);
       const end = cursor + dur;
       if (playheadTime > cursor + 0.18 && playheadTime < end - 0.18) {
@@ -518,7 +531,7 @@ export default function App() {
         const savedProject = await saveClipAndUpdateProject(project, newClip, nextClips);
         setClips(nextClips);
         setProject(savedProject);
-        const nextTotal = nextClips.reduce((s, c) => s + getClipEffectiveDuration(c), 0);
+        const nextTotal = nextClips.reduce((s, c) => s + getClipTimelineSpan(c), 0);
         livePlayheadRef.current = nextTotal;
         setPlayheadTime(nextTotal);
         void refreshProjectList();
@@ -668,6 +681,7 @@ export default function App() {
       trimEnd: target.trimEnd,
       peaks: [...target.peaks],
       createdAt: Date.now(),
+      gapBefore: undefined,
     };
 
     // Share decoded buffer in cache so playback is instant
@@ -719,6 +733,16 @@ export default function App() {
       timelineRef.current?.resetLiveRecording();
       triggerHaptic(16);
 
+      // If user scrolled right past the last clip into empty space, preserve that exact pause before the new clip!
+      const rawGap =
+        !replacingClipIdRef.current &&
+        clipsRef.current.length > 0 &&
+        livePlayheadRef.current > savedTotalDurationRef.current + 0.15
+          ? Math.min(15, Number((livePlayheadRef.current - savedTotalDurationRef.current).toFixed(2)))
+          : 0;
+      pendingGapBeforeRef.current = rawGap;
+      setPendingGapBefore(rawGap);
+
       // Show "Startet …" spinner only if cold mic startup takes > 70ms (warm mic starts in < 2ms!)
       let startSpinnerTimer: number | null = null;
       if (!recorder.hasWarmStream) {
@@ -739,6 +763,8 @@ export default function App() {
       } catch (err) {
         if (startSpinnerTimer !== null) window.clearTimeout(startSpinnerTimer);
         setIsStartingRecord(false);
+        pendingGapBeforeRef.current = 0;
+        setPendingGapBefore(0);
         recordingStartedAtMsRef.current = null;
         setIsRecording(false);
         void wakeLockRef.current?.release();
@@ -848,7 +874,7 @@ export default function App() {
     setClips(nextClips);
     setProject(savedProject);
     setLastRemovedClip(null);
-    const nextTotal = nextClips.reduce((sum, c) => sum + getClipEffectiveDuration(c), 0);
+    const nextTotal = nextClips.reduce((sum, c) => sum + getClipTimelineSpan(c), 0);
     livePlayheadRef.current = nextTotal;
     setPlayheadTime(nextTotal);
     void refreshProjectList();
@@ -873,7 +899,7 @@ export default function App() {
     setClips(remaining);
     setProject(updatedProject);
     setLastRemovedClip({ clip: lastClip, index: removedIndex });
-    const nextTotal = remaining.reduce((sum, c) => sum + getClipEffectiveDuration(c), 0);
+    const nextTotal = remaining.reduce((sum, c) => sum + getClipTimelineSpan(c), 0);
     livePlayheadRef.current = nextTotal;
     setPlayheadTime(nextTotal);
     void refreshProjectList();
@@ -930,7 +956,7 @@ export default function App() {
   );
 
   const handleUpdateFineTune = useCallback(
-    (patch: Partial<Pick<AudioEnhancementSettings, 'warmth' | 'clarity' | 'voiceVolume'>>) => {
+    (patch: Partial<Pick<AudioEnhancementSettings, 'warmth' | 'clarity' | 'voiceVolume' | 'echo'>>) => {
       if (!project) return;
       const nextSettings = { ...project.audioSettings, ...patch };
       handleUpdateProject({ audioSettings: nextSettings });
@@ -1003,8 +1029,9 @@ export default function App() {
 
     let clipStart = 0;
     for (let i = 0; i < selectedClipIndex; i++) {
-      clipStart += getClipEffectiveDuration(clips[i]);
+      clipStart += getClipTimelineSpan(clips[i]);
     }
+    clipStart += getClipGapBefore(selectedClip);
 
     try {
       await player.playSingleClip(selectedClip, clipStart, project?.audioSettings);
@@ -1030,7 +1057,7 @@ export default function App() {
     setClips(remaining);
     setProject(updatedProject);
     setLastRemovedClip({ clip: selectedClip, index: selectedClipIndex });
-    const nextTotal = remaining.reduce((sum, c) => sum + getClipEffectiveDuration(c), 0);
+    const nextTotal = remaining.reduce((sum, c) => sum + getClipTimelineSpan(c), 0);
     const clamped = Math.min(playheadTime, nextTotal);
     livePlayheadRef.current = clamped;
     setPlayheadTime(clamped);
@@ -1081,13 +1108,37 @@ export default function App() {
         trimEnd,
       };
       const nextClips = clips.map((c) => (c.id === updatedClip.id ? updatedClip : c));
-      const nextTotal = nextClips.reduce((sum, c) => sum + getClipEffectiveDuration(c), 0);
+      const nextTotal = nextClips.reduce((sum, c) => sum + getClipTimelineSpan(c), 0);
       setClips(nextClips);
       if (livePlayheadRef.current > nextTotal) {
         livePlayheadRef.current = nextTotal;
         setPlayheadTime(nextTotal);
       }
 
+      await saveClip(updatedClip);
+      const updatedProject = await saveProject({
+        ...project,
+        totalDuration: nextTotal,
+      });
+      setProject(updatedProject);
+      void refreshProjectList();
+    },
+    [selectedClip, project, clips, refreshProjectList],
+  );
+
+  const handleUpdateSelectedClipGap = useCallback(
+    async (gapSeconds: number) => {
+      if (!selectedClip || !project) return;
+      playerRef.current?.stop();
+
+      const cleanGap = gapSeconds > 0.05 ? Number(gapSeconds.toFixed(2)) : undefined;
+      const updatedClip: AudioClip = {
+        ...selectedClip,
+        gapBefore: cleanGap,
+      };
+      const nextClips = clips.map((c) => (c.id === updatedClip.id ? updatedClip : c));
+      const nextTotal = nextClips.reduce((sum, c) => sum + getClipTimelineSpan(c), 0);
+      setClips(nextClips);
       await saveClip(updatedClip);
       const updatedProject = await saveProject({
         ...project,
@@ -1117,7 +1168,7 @@ export default function App() {
     setMusicSelected(false);
     setReplacingClipId(null);
     setLastProjectId(target.id);
-    const total = loadedClips.reduce((sum, c) => sum + getClipEffectiveDuration(c), 0);
+    const total = loadedClips.reduce((sum, c) => sum + getClipTimelineSpan(c), 0);
     livePlayheadRef.current = total;
     setPlayheadTime(total);
     setView('recorder');
@@ -1176,7 +1227,7 @@ export default function App() {
           setClips(nextClips);
           setMusic(nextMusic);
           setLastProjectId(next.id);
-          const nextTotal = nextClips.reduce((sum, c) => sum + getClipEffectiveDuration(c), 0);
+          const nextTotal = nextClips.reduce((sum, c) => sum + getClipTimelineSpan(c), 0);
           livePlayheadRef.current = nextTotal;
           setPlayheadTime(nextTotal);
         } else {
@@ -1477,6 +1528,7 @@ export default function App() {
             musicSelected={musicSelected}
             replacingClipId={replacingClipId}
             isRecording={isRecording}
+            pendingGapBefore={pendingGapBefore}
             playheadTime={playheadTime}
             isPlaying={isPlaying}
             targetDuration={project.targetDuration}
@@ -1527,6 +1579,7 @@ export default function App() {
             onMoveLeft={() => void handleMoveSelectedClip(-1)}
             onMoveRight={() => void handleMoveSelectedClip(1)}
             onUpdateTrim={(start, end) => void handleTrimSelectedClip(start, end)}
+            onUpdateGapBefore={(gap) => void handleUpdateSelectedClipGap(gap)}
             onDelete={() => void handleDeleteSelectedClip()}
             onClose={() => {
               setSelectedClipId(null);

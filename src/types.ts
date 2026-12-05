@@ -45,6 +45,8 @@ export interface AudioEnhancementSettings {
   clarity: number;
   /** Voice volume multiplier (0.5 .. 2.0, default 1.0) */
   voiceVolume: number;
+  /** CapCut-style warm studio echo / room depth (0 .. 100, default 0) */
+  echo: number;
 }
 
 export const DEFAULT_AUDIO_SETTINGS: AudioEnhancementSettings = {
@@ -56,6 +58,7 @@ export const DEFAULT_AUDIO_SETTINGS: AudioEnhancementSettings = {
   warmth: 0,
   clarity: 0,
   voiceVolume: 1.0,
+  echo: 0,
 };
 
 export interface AudioClip {
@@ -74,6 +77,8 @@ export interface AudioClip {
   createdAt: number;
   /** Optional label (e.g. imported filename) */
   label?: string;
+  /** Optional intentional silent pause in seconds BEFORE this clip on the timeline (CapCut-style gap) */
+  gapBefore?: number;
 }
 
 export interface BackgroundMusic {
@@ -133,6 +138,17 @@ export function getClipEffectiveDuration(
   const start = Math.max(0, Math.min(clip.trimStart, clip.duration));
   const end = Math.max(start, Math.min(clip.trimEnd, clip.duration));
   return Math.max(0, end - start);
+}
+
+export function getClipGapBefore(clip: Pick<AudioClip, 'gapBefore'>): number {
+  const raw = clip.gapBefore ?? 0;
+  return Number.isFinite(raw) && raw > 0 ? raw : 0;
+}
+
+export function getClipTimelineSpan(
+  clip: Pick<AudioClip, 'duration' | 'trimStart' | 'trimEnd' | 'gapBefore'>,
+): number {
+  return getClipGapBefore(clip) + getClipEffectiveDuration(clip);
 }
 
 export function normalizeVoicePreset(raw: unknown): VoicePreset {

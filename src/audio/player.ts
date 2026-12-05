@@ -1,5 +1,6 @@
 import {
   getClipEffectiveDuration,
+  getClipTimelineSpan,
   type AudioClip,
   type AudioEnhancementSettings,
   type BackgroundMusic,
@@ -160,7 +161,10 @@ export class TimelinePlayer {
     music?: BackgroundMusic | null,
   ): string {
     const clipSig = clips
-      .map((c) => `${c.id}:${c.trimStart.toFixed(3)}-${c.trimEnd.toFixed(3)}`)
+      .map(
+        (c) =>
+          `${c.id}:${c.trimStart.toFixed(3)}-${c.trimEnd.toFixed(3)}@${(c.gapBefore ?? 0).toFixed(2)}`,
+      )
       .join('|');
     const setSig = [
       settings?.voicePreset ?? 'original',
@@ -169,6 +173,7 @@ export class TimelinePlayer {
       Math.round(settings?.warmth ?? 0),
       Math.round(settings?.clarity ?? 0),
       Math.round((settings?.voiceVolume ?? 1) * 100),
+      Math.round(settings?.echo ?? 0),
     ].join(',');
     const musSig = music
       ? `${music.id}:${Math.round(music.volume * 100)}:${music.ducking ? 1 : 0}:${music.fadeOut ? 1 : 0}:${Math.round(music.startOffset)}`
@@ -231,7 +236,7 @@ export class TimelinePlayer {
     const sessionId = ++this.playSessionId;
     const audioEl = this.getAudioElement();
 
-    const totalDuration = clips.reduce((sum, c) => sum + getClipEffectiveDuration(c), 0);
+    const totalDuration = clips.reduce((sum, c) => sum + getClipTimelineSpan(c), 0);
     if (totalDuration <= 0.005) return;
 
     const clampedStart = fromSeconds >= totalDuration - 0.08 ? 0 : Math.max(0, fromSeconds);
@@ -289,7 +294,14 @@ export class TimelinePlayer {
       ...settings,
       trimSilence: false,
     };
-    const pcm = await mergeClipsToPCM([clip], this.bufferCache, timelineSettings, 44100, null, ctx);
+    const pcm = await mergeClipsToPCM(
+      [{ ...clip, gapBefore: 0 }],
+      this.bufferCache,
+      timelineSettings,
+      44100,
+      null,
+      ctx,
+    );
     if (sessionId !== this.playSessionId || pcm.length === 0) return;
 
     const wavBlob = encodeWavBlob(pcm);

@@ -393,11 +393,16 @@ export function stitchSegmentsGapless(
   segments: Float32Array[],
   sampleRate: number,
   settings?: Partial<AudioEnhancementSettings>,
+  gapsBeforeSec?: number[],
 ): PCMData {
-  const processedSegments: Float32Array[] = [];
+  const processedEntries: Array<{ samples: Float32Array; gapSamples: number }> = [];
 
-  for (let seg of segments) {
+  for (let idx = 0; idx < segments.length; idx++) {
+    let seg = segments[idx];
     if (seg.length === 0) continue;
+    const gapSec = Math.max(0, gapsBeforeSec?.[idx] ?? 0);
+    const gapSamples = gapSec > 0.005 ? Math.round(gapSec * sampleRate) : 0;
+
     if (settings?.noiseReduction) {
       seg = applyNoiseReduction(seg, sampleRate);
     }
@@ -405,28 +410,30 @@ export function stitchSegmentsGapless(
       seg = trimSilenceFromSamples(seg, sampleRate);
     }
     if (seg.length > 0) {
-      processedSegments.push(seg);
+      processedEntries.push({ samples: seg, gapSamples });
     }
   }
 
-  const totalLength = processedSegments.reduce((sum, s) => sum + s.length, 0);
+  const totalLength = processedEntries.reduce((sum, e) => sum + e.gapSamples + e.samples.length, 0);
   let merged: Float32Array = new Float32Array(totalLength);
 
   // Tiny 2ms edge fade prevents splice clicks without adding 1ms of pause
   const microFade = Math.min(Math.floor(sampleRate * 0.002), 96);
   let offset = 0;
 
-  for (let idx = 0; idx < processedSegments.length; idx++) {
-    const seg = processedSegments[idx];
+  for (let idx = 0; idx < processedEntries.length; idx++) {
+    const { samples: seg, gapSamples } = processedEntries[idx];
+    // Preserve intentional user-placed timeline pause (digital silence) before this clip!
+    offset += gapSamples;
     merged.set(seg, offset);
 
     if (seg.length > microFade * 2) {
-      if (idx > 0) {
+      if (idx > 0 || gapSamples > 0) {
         for (let i = 0; i < microFade; i++) {
           merged[offset + i] *= i / microFade;
         }
       }
-      if (idx < processedSegments.length - 1) {
+      if (idx < processedEntries.length - 1) {
         const tailStart = offset + seg.length - microFade;
         for (let i = 0; i < microFade; i++) {
           merged[tailStart + i] *= 1 - i / microFade;
@@ -460,13 +467,15 @@ export function stitchSegmentsGapless(
     (settings?.voicePreset && settings.voicePreset !== 'original') ||
     Math.abs(settings?.warmth ?? 0) >= 4 ||
     Math.abs(settings?.clarity ?? 0) >= 4 ||
-    Math.abs((settings?.voiceVolume ?? 1) - 1) >= 0.02;
+    Math.abs((settings?.voiceVolume ?? 1) - 1) >= 0.02 ||
+    (settings?.echo ?? 0) >= 4;
 
   if (needsVoiceProcessing && merged.length > 0) {
     merged = applyVoicePreset(merged, sampleRate, settings?.voicePreset ?? 'original', {
       warmth: settings?.warmth ?? 0,
       clarity: settings?.clarity ?? 0,
       voiceVolume: settings?.voiceVolume ?? 1,
+      echo: settings?.echo ?? 0,
     });
   }
 
@@ -572,6 +581,7 @@ export async function mergeClipsToPCM(
   }
 
   const segments: Float32Array[] = [];
+  const gapsBeforeSec: number[] = [];
   let chosenRate = targetSampleRate;
 
   for (let i = 0; i < clips.length; i++) {
@@ -589,9 +599,10 @@ export async function mergeClipsToPCM(
     const { samples, sampleRate } = extractTrimmedMono(audioBuffer, clip.trimStart, clip.trimEnd);
     const aligned = resampleLinear(samples, sampleRate, chosenRate);
     segments.push(aligned);
+    gapsBeforeSec.push(Math.max(0, clip.gapBefore ?? 0));
   }
 
-  let result = stitchSegmentsGapless(segments, chosenRate, settings);
+  let result = stitchSegmentsGapless(segments, chosenRate, settings, gapsBeforeSec);
 
   if (music && music.volume > 0.001 && result.length > 0) {
     let musicBuf = bufferCache?.get(music.id);

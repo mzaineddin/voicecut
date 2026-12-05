@@ -9,7 +9,7 @@ import React, {
   useState,
 } from 'react';
 import { Music, Plus, Scissors } from 'lucide-react';
-import { getClipEffectiveDuration, type AudioClip, type BackgroundMusic } from '../types';
+import { getClipEffectiveDuration, getClipGapBefore, type AudioClip, type BackgroundMusic } from '../types';
 
 export interface AudioTimelineHandle {
   /** Direct 60fps DOM scroll sync during playback — zero React re-renders! */
@@ -27,6 +27,8 @@ interface AudioTimelineProps {
   musicSelected: boolean;
   replacingClipId: string | null;
   isRecording: boolean;
+  /** Intentional pause in seconds before the currently live-recording clip (when scrolled right past end) */
+  pendingGapBefore?: number;
   playheadTime: number;
   isPlaying: boolean;
   targetDuration: number | null;
@@ -199,6 +201,7 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
       musicSelected,
       replacingClipId,
       isRecording,
+      pendingGapBefore = 0,
       playheadTime,
       isPlaying,
       targetDuration,
@@ -250,19 +253,29 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
       let cursorSec = 0;
       let cursorPx = 0;
       return clips.map((clip, index) => {
+        const gapSec = getClipGapBefore(clip);
+        const gapPx = gapSec * PIXELS_PER_SECOND;
         const duration = getClipEffectiveDuration(clip);
         const widthPx = Math.max(MIN_CLIP_WIDTH_PX, duration * PIXELS_PER_SECOND);
+        const gapStartSec = cursorSec;
+        const gapLeftPx = cursorPx;
+        const startSec = cursorSec + gapSec;
+        const leftPx = cursorPx + gapPx;
         const item = {
           clip,
           index,
-          startSec: cursorSec,
-          endSec: cursorSec + duration,
+          gapSec,
+          gapPx,
+          gapStartSec,
+          gapLeftPx,
+          startSec,
+          endSec: startSec + duration,
           duration,
-          leftPx: cursorPx,
+          leftPx,
           widthPx,
         };
-        cursorSec += duration;
-        cursorPx += widthPx;
+        cursorSec = startSec + duration;
+        cursorPx = leftPx + widthPx;
         return item;
       });
     }, [clips]);
@@ -274,34 +287,48 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
         : 0;
 
     const isAppendingRecording = isRecording && !replacingClipId;
+    const pendingGapPx = Math.max(0, pendingGapBefore) * PIXELS_PER_SECOND;
 
     const rulerMaxSeconds = Math.max(
       20,
       targetDuration ? Math.ceil(targetDuration / 5) * 5 + 10 : 25,
-      Math.ceil((savedDuration + 30) / 5) * 5,
+      Math.ceil((Math.max(savedDuration, playheadTime) + 30) / 5) * 5,
     );
 
     const contentWidthPx = Math.max(rulerMaxSeconds * PIXELS_PER_SECOND, savedWidthPx + 320);
 
     const timeToX = useCallback(
       (timeSec: number): number => {
-        if (clipLayouts.length === 0 || timeSec <= 0) return 0;
+        if (timeSec <= 0) return 0;
+        if (clipLayouts.length === 0) return timeSec * PIXELS_PER_SECOND;
         for (const item of clipLayouts) {
+          if (item.gapSec > 0 && timeSec < item.startSec) {
+            const frac = (timeSec - item.gapStartSec) / item.gapSec;
+            return item.gapLeftPx + frac * item.gapPx;
+          }
           if (timeSec <= item.endSec) {
             const frac = item.duration > 0 ? (timeSec - item.startSec) / item.duration : 0;
             return item.leftPx + frac * item.widthPx;
           }
         }
-        return savedWidthPx;
+        // Allow playhead smoothly into empty space right of the last clip (for recording with a pause!)
+        return savedWidthPx + (timeSec - savedDuration) * PIXELS_PER_SECOND;
       },
-      [clipLayouts, savedWidthPx],
+      [clipLayouts, savedWidthPx, savedDuration],
     );
 
     const xToTime = useCallback(
       (xPx: number): number => {
-        if (clipLayouts.length === 0 || xPx <= 0) return 0;
-        if (xPx >= savedWidthPx) return savedDuration;
+        if (xPx <= 0) return 0;
+        if (clipLayouts.length === 0) return Math.min(rulerMaxSeconds, xPx / PIXELS_PER_SECOND);
+        if (xPx >= savedWidthPx) {
+          return Math.min(rulerMaxSeconds, savedDuration + (xPx - savedWidthPx) / PIXELS_PER_SECOND);
+        }
         for (const item of clipLayouts) {
+          if (item.gapPx > 0 && xPx < item.leftPx) {
+            const frac = Math.max(0, Math.min(1, (xPx - item.gapLeftPx) / item.gapPx));
+            return item.gapStartSec + frac * item.gapSec;
+          }
           if (xPx <= item.leftPx + item.widthPx) {
             const frac = Math.max(0, Math.min(1, (xPx - item.leftPx) / item.widthPx));
             return item.startSec + frac * item.duration;
@@ -309,7 +336,7 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
         }
         return savedDuration;
       },
-      [clipLayouts, savedWidthPx, savedDuration],
+      [clipLayouts, savedWidthPx, savedDuration, rulerMaxSeconds],
     );
 
     // Expose direct 60fps DOM manipulation methods — ZERO React re-renders during playback & recording!
@@ -408,7 +435,7 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
           }
 
           if (scrollRef.current && !replacingClipId) {
-            const targetScroll = Math.max(0, savedWidthPx + widthPx);
+            const targetScroll = Math.max(0, savedWidthPx + pendingGapPx + widthPx);
             ignoreScrollUntilRef.current = performance.now() + 180;
             lastProgrammaticTargetRef.current = targetScroll;
             scrollRef.current.scrollLeft = targetScroll;
@@ -427,7 +454,7 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
           }
         },
       }),
-      [timeToX, savedWidthPx, replacingClipId],
+      [timeToX, savedWidthPx, pendingGapPx, replacingClipId],
     );
 
     // Sync scrollLeft when idle playhead changes (e.g. after clip record, undo, load, jump-to-start)
@@ -457,21 +484,22 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
         return;
       }
       if (clipLayouts.length === 0) return;
-      const clampedX = Math.max(0, Math.min(savedWidthPx, el.scrollLeft));
+      const maxScrollX = Math.min(contentWidthPx, savedWidthPx + 15 * PIXELS_PER_SECOND);
+      const clampedX = Math.max(0, Math.min(maxScrollX, el.scrollLeft));
       onSeek(xToTime(clampedX));
     };
 
     const handleRulerTap = (e: React.MouseEvent<HTMLDivElement>) => {
       if (isRecording || clipLayouts.length === 0) return;
       const rect = e.currentTarget.getBoundingClientRect();
-      const clickX = Math.max(0, e.clientX - rect.left);
+      const maxTapX = Math.min(contentWidthPx, savedWidthPx + 15 * PIXELS_PER_SECOND);
+      const clickX = Math.max(0, Math.min(maxTapX, e.clientX - rect.left));
       const nextSec = xToTime(clickX);
       onSeek(nextSec);
       if (scrollRef.current) {
-        const clamped = Math.min(savedWidthPx, clickX);
         ignoreScrollUntilRef.current = performance.now() + 240;
-        lastProgrammaticTargetRef.current = clamped;
-        scrollRef.current.scrollTo({ left: clamped, behavior: 'smooth' });
+        lastProgrammaticTargetRef.current = clickX;
+        scrollRef.current.scrollTo({ left: clickX, behavior: 'smooth' });
       }
     };
 
@@ -612,19 +640,62 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
                     </div>
                   )}
 
-                  {clipLayouts.map(({ clip, index, widthPx, duration }) => (
-                    <ClipBlock
-                      key={clip.id}
-                      clip={clip}
-                      index={index}
-                      widthPx={widthPx}
-                      duration={duration}
-                      isSelected={clip.id === selectedClipId}
-                      isBeingReplaced={clip.id === replacingClipId}
-                      isRecording={isRecording}
-                      onSelect={onSelectClip}
-                    />
+                  {clipLayouts.map(({ clip, index, widthPx, duration, gapSec, gapPx }) => (
+                    <React.Fragment key={clip.id}>
+                      {gapPx > 1 && (
+                        <div
+                          data-testid={`timeline-gap-${index}`}
+                          className="relative flex h-[54px] shrink-0 items-center justify-center rounded-xl border border-dashed"
+                          style={{
+                            width: `${gapPx}px`,
+                            borderColor: 'var(--border-strong)',
+                            backgroundColor: 'rgba(255, 255, 255, 0.025)',
+                          }}
+                          title={`Stille Pause: ${gapSec.toFixed(1)}s`}
+                        >
+                          {gapPx >= 34 && (
+                            <span
+                              className="rounded px-1 text-[9px] font-medium tabular-nums"
+                              style={{ color: 'var(--text-muted)' }}
+                            >
+                              +{gapSec.toFixed(1).replace('.', ',')}s
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      <ClipBlock
+                        clip={clip}
+                        index={index}
+                        widthPx={widthPx}
+                        duration={duration}
+                        isSelected={clip.id === selectedClipId}
+                        isBeingReplaced={clip.id === replacingClipId}
+                        isRecording={isRecording}
+                        onSelect={onSelectClip}
+                      />
+                    </React.Fragment>
                   ))}
+
+                  {/* Optional pause spacer when recording after scrolling right past the last clip */}
+                  {isAppendingRecording && pendingGapPx > 1 && (
+                    <div
+                      className="flex h-[54px] shrink-0 items-center justify-center rounded-xl border border-dashed"
+                      style={{
+                        width: `${pendingGapPx}px`,
+                        borderColor: 'rgba(240, 50, 75, 0.4)',
+                        backgroundColor: 'rgba(240, 50, 75, 0.05)',
+                      }}
+                    >
+                      {pendingGapPx >= 34 && (
+                        <span
+                          className="rounded px-1 text-[9px] font-medium tabular-nums"
+                          style={{ color: 'var(--accent-red)' }}
+                        >
+                          +{pendingGapBefore.toFixed(1).replace('.', ',')}s
+                        </span>
+                      )}
+                    </div>
+                  )}
 
                   {/* 60/120fps HiDPI Retina Canvas-Driven Live Recording Clip (anchored left -> zero wobble!) */}
                   {isAppendingRecording && (
@@ -746,7 +817,40 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
               </button>
             )}
 
-            <span>Wischen zum Spulen</span>
+            {playheadTime > savedDuration + 0.15 ? (
+              <>
+                <span
+                  data-testid="pending-gap-badge"
+                  className="rounded-full px-2.5 py-0.5 text-[10px] font-semibold tabular-nums"
+                  style={{
+                    backgroundColor: 'rgba(240, 50, 75, 0.16)',
+                    color: 'var(--accent-red)',
+                  }}
+                >
+                  +{(playheadTime - savedDuration).toFixed(1).replace('.', ',')}s Pause vor nächster Aufnahme
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSeek(savedDuration);
+                    if (scrollRef.current) {
+                      ignoreScrollUntilRef.current = performance.now() + 260;
+                      lastProgrammaticTargetRef.current = savedWidthPx;
+                      scrollRef.current.scrollTo({ left: savedWidthPx, behavior: 'smooth' });
+                    }
+                  }}
+                  className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                  style={{
+                    backgroundColor: 'var(--bg-elevated)',
+                    color: 'var(--text-secondary)',
+                  }}
+                >
+                  ↩ Ans Ende
+                </button>
+              </>
+            ) : (
+              <span>Wischen zum Spulen · Rechts = Pause</span>
+            )}
           </div>
         )}
       </div>

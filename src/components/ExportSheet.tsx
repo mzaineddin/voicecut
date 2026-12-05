@@ -101,6 +101,9 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
     activeEnhancements.push(VOICE_PRESET_INFO[project.audioSettings.voicePreset].shortLabel);
   }
   if (project.audioSettings.noiseReduction) activeEnhancements.push('Rauschfilter');
+  if ((project.audioSettings.echo ?? 0) >= 4) {
+    activeEnhancements.push(`Echo ${Math.round(project.audioSettings.echo)}%`);
+  }
   if (project.audioSettings.normalizeLoudness) activeEnhancements.push('Normalisierung');
   if (project.audioSettings.trimSilence) activeEnhancements.push('Stille weg');
   if (music && music.volume > 0.001) {

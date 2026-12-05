@@ -10,7 +10,7 @@ import {
   X,
   RotateCcw,
 } from 'lucide-react';
-import { getClipEffectiveDuration, type AudioClip } from '../types';
+import { getClipEffectiveDuration, getClipGapBefore, type AudioClip } from '../types';
 import { formatDurationGerman } from '../utils/format';
 
 interface ClipActionBarProps {
@@ -25,6 +25,7 @@ interface ClipActionBarProps {
   onMoveLeft: () => void;
   onMoveRight: () => void;
   onUpdateTrim: (trimStart: number, trimEnd: number) => void;
+  onUpdateGapBefore: (gapSeconds: number) => void;
   onDelete: () => void;
   onClose: () => void;
 }
@@ -41,12 +42,14 @@ export const ClipActionBar: React.FC<ClipActionBarProps> = ({
   onMoveLeft,
   onMoveRight,
   onUpdateTrim,
+  onUpdateGapBefore,
   onDelete,
   onClose,
 }) => {
   const [showTrim, setShowTrim] = useState(false);
 
   const effectiveDuration = getClipEffectiveDuration(clip);
+  const gapBefore = getClipGapBefore(clip);
   const minLength = Math.min(0.15, clip.duration);
 
   const handleTrimStartChange = (val: number) => {
@@ -245,6 +248,27 @@ export const ClipActionBar: React.FC<ClipActionBarProps> = ({
               className="flex-1 accent-[#2c9c90]"
             />
             <span className="w-12 text-right tabular-nums">{clip.trimEnd.toFixed(2)}s</span>
+          </div>
+
+          <div
+            className="flex items-center gap-3 border-t pt-2"
+            style={{ borderColor: 'var(--border-subtle)' }}
+          >
+            <span className="w-12" style={{ color: 'var(--text-muted)' }}>
+              Pause
+            </span>
+            <input
+              type="range"
+              min={0}
+              max={5}
+              step={0.1}
+              data-testid="clip-gap-slider"
+              aria-label="Stille Pause vor diesem Abschnitt"
+              value={gapBefore}
+              onChange={(e) => onUpdateGapBefore(Number(e.target.value))}
+              className="flex-1 accent-[#f0324b]"
+            />
+            <span className="w-12 text-right tabular-nums">{gapBefore.toFixed(1)}s</span>
           </div>
         </div>
       )}

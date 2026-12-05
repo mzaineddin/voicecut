@@ -171,14 +171,18 @@ function fftRadix2(re: Float32Array, im: Float32Array, inverse = false): void {
 }
 
 /**
- * Adaptive STFT Wiener-style ambient noise reduction.
- * Automatically estimates steady ambient background noise (fans, room hum, street noise)
- * from the quietest frames and attenuates it cleanly without robotic/underwater artifacts.
+ * Pro-grade 3-stage Ambient Noise & Movement/Rustle Killer:
+ * 1. 2-stage 110 Hz (24 dB/oct) High-Pass kills phone-handling thumps, clothing rustle & rumble.
+ * 2. Adaptive STFT Wiener denoiser (oversubtraction 1.9x, -26 dB floor) strips room hiss & fan noise.
+ * 3. Smooth Adaptive Voice-Activity Expander gently ducks remaining noise/movements between words
+ *    by -20 dB (8ms attack / 180ms release) without clipping a single consonant!
  */
 export function removeAmbientNoise(samples: Float32Array, sampleRate: number): Float32Array {
   if (samples.length < 1024) return samples;
 
-  const hp = applyBiquad(samples, makeHighPass(85, 0.707, sampleRate));
+  // Stage 1: 24 dB/oct 110 Hz high-pass eliminates phone handling, wind & body movement rumble
+  const hp1 = applyBiquad(samples, makeHighPass(110, 0.707, sampleRate));
+  const hp = applyBiquad(hp1, makeHighPass(110, 0.707, sampleRate));
 
   const fftSize = 512;
   const hopSize = fftSize / 2;
@@ -224,13 +228,13 @@ export function removeAmbientNoise(samples: Float32Array, sampleRate: number): F
     (a, b) => frameEnergies[a] - frameEnergies[b],
   );
   const medianEnergy = frameEnergies[sortedIndices[Math.floor(numFrames * 0.5)]] || 1e-8;
-  const quietCount = Math.max(2, Math.min(numFrames, Math.ceil(numFrames * 0.18)));
+  const quietCount = Math.max(2, Math.min(numFrames, Math.ceil(numFrames * 0.2)));
 
   const noiseProfile = new Float32Array(numBins);
   let usedQuiet = 0;
   for (let k = 0; k < quietCount; k++) {
     const idx = sortedIndices[k];
-    if (frameEnergies[idx] <= medianEnergy * 0.65 || usedQuiet < 2) {
+    if (frameEnergies[idx] <= medianEnergy * 0.7 || usedQuiet < 2) {
       const m = frameMags[idx];
       for (let b = 0; b < numBins; b++) {
         noiseProfile[b] += m[b];
@@ -241,13 +245,14 @@ export function removeAmbientNoise(samples: Float32Array, sampleRate: number): F
 
   if (usedQuiet === 0) return hp;
   for (let b = 0; b < numBins; b++) {
-    noiseProfile[b] = (noiseProfile[b] / usedQuiet) * 1.45;
+    noiseProfile[b] = (noiseProfile[b] / usedQuiet) * 1.9;
   }
 
+  // Stage 2: Adaptive STFT Wiener Spectral Subtraction
   const out = new Float32Array(hp.length);
   const norm = new Float32Array(hp.length);
   const prevGain = new Float32Array(numBins).fill(1);
-  const gainFloor = 0.14;
+  const gainFloor = 0.05;
 
   for (let f = 0; f < numFrames; f++) {
     const re = frameRe[f];
@@ -258,7 +263,7 @@ export function removeAmbientNoise(samples: Float32Array, sampleRate: number): F
       const m2 = mag[b] * mag[b];
       const n2 = noiseProfile[b] * noiseProfile[b];
       const rawGain = m2 > 1e-12 ? Math.max(gainFloor, (m2 - n2) / m2) : gainFloor;
-      const smoothGain = prevGain[b] * 0.35 + rawGain * 0.65;
+      const smoothGain = prevGain[b] * 0.42 + rawGain * 0.58;
       prevGain[b] = smoothGain;
 
       re[b] *= smoothGain;
@@ -282,6 +287,101 @@ export function removeAmbientNoise(samples: Float32Array, sampleRate: number): F
     out[i] = norm[i] > 1e-5 ? out[i] / norm[i] : hp[i];
   }
 
+  // Stage 3: Soft Adaptive Voice-Activity Expander (kills residual room hiss & movement rustle between words)
+  const gateWin = Math.max(64, Math.floor(sampleRate * 0.01));
+  const gateFrames = Math.ceil(out.length / gateWin);
+  const gateRms = new Float32Array(gateFrames);
+  for (let f = 0; f < gateFrames; f++) {
+    const s = f * gateWin;
+    const e = Math.min(out.length, s + gateWin);
+    let sq = 0;
+    for (let i = s; i < e; i++) sq += out[i] * out[i];
+    gateRms[f] = Math.sqrt(sq / (e - s));
+  }
+  const sortedRms = Float32Array.from(gateRms).sort();
+  const floorRms = sortedRms[Math.floor(gateFrames * 0.15)] ?? 0;
+  const speechRms = sortedRms[Math.floor(gateFrames * 0.9)] ?? 0;
+
+  if (speechRms > floorRms * 2.2 && speechRms > 0.004) {
+    const gateThresh = Math.max(floorRms * 1.9, speechRms * 0.11);
+    const attCoeff = Math.exp(-1 / (sampleRate * 0.008)); // 8ms fast open on speech
+    const relCoeff = Math.exp(-1 / (sampleRate * 0.18)); // 180ms smooth close between words
+    let gEnv = 1.0;
+
+    for (let i = 0; i < out.length; i++) {
+      const fIdx = Math.min(gateFrames - 1, Math.floor(i / gateWin));
+      const targetG = gateRms[fIdx] >= gateThresh ? 1.0 : 0.1; // -20 dB smooth duck in pauses
+      gEnv =
+        targetG > gEnv
+          ? attCoeff * gEnv + (1 - attCoeff) * targetG
+          : relCoeff * gEnv + (1 - relCoeff) * targetG;
+      out[i] *= gEnv;
+    }
+  }
+
+  return out;
+}
+
+/**
+ * CapCut-style Warm Studio Echo / Cinematic Room Depth.
+ * Uses damped multi-tap warm delays (low-passed at 3.2 kHz so S-sounds never hiss or ring)
+ * to give voiceovers unmistakable cinematic room space and perceived vocal depth!
+ */
+export function applyStudioEcho(
+  samples: Float32Array,
+  sampleRate: number,
+  amount: number, // 0..100
+): Float32Array {
+  if (samples.length === 0 || amount < 4) return samples;
+  const wetMix = Math.min(0.62, (amount / 100) * 0.56);
+
+  // Warm-filtered input for the echo taps (no harsh sibilance or sub-bass mud)
+  const echoIn = applyBiquad(
+    applyBiquad(samples, makeHighPass(160, 0.707, sampleRate)),
+    makeLowPass(3200, 0.707, sampleRate),
+  );
+
+  const tapDefs = [
+    { ms: 68, gain: 0.44 },
+    { ms: 132, gain: 0.34 },
+    { ms: 218, gain: 0.25 },
+    { ms: 335, gain: 0.18 },
+    { ms: 470, gain: 0.12 },
+  ];
+  const taps = tapDefs.map((t) => ({
+    delay: Math.max(1, Math.round((t.ms / 1000) * sampleRate)),
+    gain: t.gain,
+  }));
+
+  // Feedback comb for smooth natural cinematic tail
+  const fbDelay = Math.max(1, Math.round(0.185 * sampleRate));
+  const fbBuf = new Float32Array(fbDelay);
+  const fbGain = Math.min(0.36, 0.18 + (amount / 100) * 0.18);
+  let fbIdx = 0;
+  let fbLp = 0;
+
+  const out = new Float32Array(samples.length);
+  for (let i = 0; i < samples.length; i++) {
+    let wet = 0;
+    for (let t = 0; t < taps.length; t++) {
+      const idx = i - taps[t].delay;
+      if (idx >= 0) {
+        wet += echoIn[idx] * taps[t].gain;
+      }
+    }
+
+    const fbSample = fbBuf[fbIdx];
+    fbLp = fbLp * 0.45 + fbSample * 0.55; // warm 1-pole damping inside feedback loop
+    fbBuf[fbIdx] = echoIn[i] * 0.35 + fbLp * fbGain;
+    fbIdx = (fbIdx + 1) % fbDelay;
+
+    let mixed = samples[i] + (wet + fbLp * 0.55) * wetMix;
+    const absM = Math.abs(mixed);
+    if (absM > 0.88) {
+      mixed = Math.sign(mixed) * (0.88 + 0.06 * Math.tanh((absM - 0.88) / 0.06));
+    }
+    out[i] = mixed;
+  }
   return out;
 }
 
@@ -410,7 +510,7 @@ export function applyVoicePreset(
   samples: Float32Array,
   sampleRate: number,
   preset: VoicePreset,
-  fineTune?: Pick<AudioEnhancementSettings, 'warmth' | 'clarity' | 'voiceVolume'>,
+  fineTune?: Partial<Pick<AudioEnhancementSettings, 'warmth' | 'clarity' | 'voiceVolume' | 'echo'>>,
 ): Float32Array {
   if (samples.length === 0) return samples;
 
@@ -433,20 +533,20 @@ export function applyVoicePreset(
       parallelMix: 0.88,
     });
   } else if (preset === 'deep') {
-    // Deep Cinema / Radio Warmth: real sub-harmonic chest warmth + rich bass body + silky top (ZERO robot artifacts!)
-    x = applyBiquad(x, makeHighPass(65, 0.707, sampleRate));
-    x = applyChestWarmthExciter(x, sampleRate, 0.85);
-    x = applyBiquad(x, makeLowShelf(175, 6.8, sampleRate));
-    x = applyBiquad(x, makePeaking(260, 1.0, 3.0, sampleRate));
-    x = applyBiquad(x, makePeaking(1800, 1.0, -2.5, sampleRate));
-    x = applyBiquad(x, makeHighShelf(5200, -4.5, sampleRate));
-    x = applyDeEsser(x, sampleRate, 0.6);
+    // Deep Cinema / CapCut Deep Narrator: lush sub-harmonic chest depth + rich bass body + silky top (ZERO robot artifacts!)
+    x = applyBiquad(x, makeHighPass(60, 0.707, sampleRate));
+    x = applyChestWarmthExciter(x, sampleRate, 0.98);
+    x = applyBiquad(x, makeLowShelf(165, 8.0, sampleRate));
+    x = applyBiquad(x, makePeaking(230, 0.95, 3.6, sampleRate));
+    x = applyBiquad(x, makePeaking(2000, 1.0, -3.2, sampleRate));
+    x = applyBiquad(x, makeHighShelf(4800, -5.0, sampleRate));
+    x = applyDeEsser(x, sampleRate, 0.65);
     x = applyStudioCompressor(x, sampleRate, {
       thresholdDb: -17,
-      ratio: 3.2,
-      makeupGainDb: 3.8,
-      warmDrive: 0.38,
-      parallelMix: 0.9,
+      ratio: 3.4,
+      makeupGainDb: 4.0,
+      warmDrive: 0.42,
+      parallelMix: 0.92,
     });
   } else if (preset === 'soft') {
     // Velvety, calm, cozy ASMR/storytelling tone
@@ -508,6 +608,11 @@ export function applyVoicePreset(
       out[i] = absV > 0.88 ? Math.sign(v) * (0.88 + 0.06 * Math.tanh((absV - 0.88) / 0.06)) : v;
     }
     x = out;
+  }
+
+  const echo = fineTune?.echo ?? 0;
+  if (echo >= 4) {
+    x = applyStudioEcho(x, sampleRate, echo);
   }
 
   return x;

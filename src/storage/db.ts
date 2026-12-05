@@ -1,7 +1,7 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import {
   DEFAULT_AUDIO_SETTINGS,
-  getClipEffectiveDuration,
+  getClipTimelineSpan,
   normalizeVoicePreset,
   type AudioClip,
   type BackgroundMusic,
@@ -165,7 +165,7 @@ export async function saveMultipleClipsAndProject(
   const updatedProject: Project = hydrateProject({
     ...project,
     clipIds: allClips.map((c) => c.id),
-    totalDuration: allClips.reduce((sum, c) => sum + getClipEffectiveDuration(c), 0),
+    totalDuration: allClips.reduce((sum, c) => sum + getClipTimelineSpan(c), 0),
     updatedAt: Date.now(),
   });
   await tx.objectStore('projects').put(updatedProject);
@@ -199,7 +199,7 @@ export async function replaceClipAndUpdateProject(
   const updatedProject: Project = hydrateProject({
     ...project,
     clipIds: allClips.map((c) => c.id),
-    totalDuration: allClips.reduce((sum, c) => sum + getClipEffectiveDuration(c), 0),
+    totalDuration: allClips.reduce((sum, c) => sum + getClipTimelineSpan(c), 0),
     updatedAt: Date.now(),
   });
   await tx.objectStore('projects').put(updatedProject);
@@ -218,7 +218,7 @@ export async function removeClipAndUpdateProject(
   const updatedProject: Project = hydrateProject({
     ...project,
     clipIds: remainingClips.map((c) => c.id),
-    totalDuration: remainingClips.reduce((sum, c) => sum + getClipEffectiveDuration(c), 0),
+    totalDuration: remainingClips.reduce((sum, c) => sum + getClipTimelineSpan(c), 0),
     updatedAt: Date.now(),
   });
   await tx.objectStore('projects').put(updatedProject);
@@ -295,7 +295,7 @@ export async function duplicateProject(projectId: string): Promise<Project | nul
     createdAt: now,
     updatedAt: now,
     clipIds: newClips.map((c) => c.id),
-    totalDuration: newClips.reduce((sum, c) => sum + getClipEffectiveDuration(c), 0),
+    totalDuration: newClips.reduce((sum, c) => sum + getClipTimelineSpan(c), 0),
     audioSettings: { ...source.audioSettings },
   };
 

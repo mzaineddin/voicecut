@@ -9,7 +9,7 @@ import {
   stitchSegmentsGapless,
   trimSilenceFromSamples,
 } from './processor';
-import { applyVoicePreset } from './voiceStudio';
+import { applyStudioEcho, applyVoicePreset } from './voiceStudio';
 import { encodeMp3Blob, encodeWavBlob } from './exporter';
 import {
   estimateSpeakingDuration,
@@ -188,6 +188,34 @@ describe('VoiceCut Audio Processor & Exporter', () => {
       expect(maxAbs).toBeGreaterThan(0.1);
       expect(maxAbs).toBeLessThanOrEqual(0.95);
     }
+  });
+
+  it('applies CapCut-style warm studio echo tail without clipping and preserves intentional clip gaps', () => {
+    const sr = 44100;
+    const burst = new Float32Array(sr);
+    const speech = makeSine(220, 0.25, sr, 0.4);
+    burst.set(speech, 0);
+
+    const echoed = applyStudioEcho(burst, sr, 50);
+    expect(echoed.length).toBe(burst.length);
+    // Tail after 0.30s should now contain warm echo energy (original was pure 0.0!)
+    let tailPeak = 0;
+    let overallPeak = 0;
+    for (let i = 0; i < echoed.length; i++) {
+      const a = Math.abs(echoed[i]);
+      if (a > overallPeak) overallPeak = a;
+      if (i > Math.round(sr * 0.3) && i < Math.round(sr * 0.65) && a > tailPeak) {
+        tailPeak = a;
+      }
+    }
+    expect(tailPeak).toBeGreaterThan(0.03);
+    expect(overallPeak).toBeLessThanOrEqual(0.95);
+
+    // Intentional 1.5s gap before clip 2 must be preserved even when trimSilence is enabled!
+    const seg1 = makeSine(300, 0.5, sr, 0.3);
+    const seg2 = makeSine(360, 0.5, sr, 0.3);
+    const stitched = stitchSegmentsGapless([seg1, seg2], sr, { trimSilence: true }, [0, 1.5]);
+    expect(stitched.duration).toBeCloseTo(2.5, 1);
   });
 
   it('mixes voice with background music including auto-ducking and end fade-out', () => {

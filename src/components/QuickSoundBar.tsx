@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Sparkles, Volume2, Wind, Scissors, SlidersHorizontal, RotateCcw } from 'lucide-react';
+import { Sparkles, Volume2, Wind, Scissors, SlidersHorizontal, RotateCcw, AudioLines } from 'lucide-react';
 import {
   VOICE_PRESET_INFO,
   type AudioEnhancementSettings,
@@ -11,7 +11,9 @@ interface QuickSoundBarProps {
   disabled?: boolean;
   onSelectPreset: (preset: VoicePreset) => void;
   onToggleSetting: (key: 'noiseReduction' | 'normalizeLoudness' | 'trimSilence') => void;
-  onUpdateFineTune: (patch: Partial<Pick<AudioEnhancementSettings, 'warmth' | 'clarity' | 'voiceVolume'>>) => void;
+  onUpdateFineTune: (
+    patch: Partial<Pick<AudioEnhancementSettings, 'warmth' | 'clarity' | 'voiceVolume' | 'echo'>>,
+  ) => void;
 }
 
 const PRESET_ORDER: VoicePreset[] = ['original', 'studio', 'deep', 'soft', 'bright'];
@@ -26,10 +28,12 @@ export const QuickSoundBar: React.FC<QuickSoundBarProps> = ({
   const [showSliders, setShowSliders] = useState(false);
 
   const activePreset = settings.voicePreset ?? 'original';
+  const echoLevel = settings.echo ?? 0;
   const hasCustomTune =
     Math.abs(settings.warmth ?? 0) >= 4 ||
     Math.abs(settings.clarity ?? 0) >= 4 ||
-    Math.abs((settings.voiceVolume ?? 1) - 1) >= 0.02;
+    Math.abs((settings.voiceVolume ?? 1) - 1) >= 0.02 ||
+    echoLevel >= 4;
 
   return (
     <section
@@ -105,6 +109,24 @@ export const QuickSoundBar: React.FC<QuickSoundBarProps> = ({
           style={{ backgroundColor: 'var(--border-strong)' }}
         />
 
+        {/* CapCut-Style Echo Quick Toggle */}
+        <button
+          type="button"
+          disabled={disabled}
+          data-testid="quick-toggle-echo"
+          aria-pressed={echoLevel >= 4}
+          onClick={() => onUpdateFineTune({ echo: echoLevel >= 4 ? 0 : 35 })}
+          className="flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-all active:scale-95 disabled:opacity-40"
+          style={{
+            backgroundColor: echoLevel >= 4 ? 'var(--accent-red)' : 'var(--bg-card)',
+            borderColor: echoLevel >= 4 ? 'var(--accent-red)' : 'var(--border-subtle)',
+            color: echoLevel >= 4 ? '#ffffff' : 'var(--text-secondary)',
+          }}
+        >
+          <AudioLines size={12} />
+          <span>{echoLevel >= 4 ? `Echo ${echoLevel}%` : 'Echo'}</span>
+        </button>
+
         {/* Ambient Noise Filter Toggle */}
         <button
           type="button"
@@ -179,7 +201,7 @@ export const QuickSoundBar: React.FC<QuickSoundBarProps> = ({
             {hasCustomTune && (
               <button
                 type="button"
-                onClick={() => onUpdateFineTune({ warmth: 0, clarity: 0, voiceVolume: 1 })}
+                onClick={() => onUpdateFineTune({ warmth: 0, clarity: 0, voiceVolume: 1, echo: 0 })}
                 className="flex items-center gap-1 text-[11px] font-medium"
                 style={{ color: 'var(--clip-teal-border)' }}
               >
@@ -243,6 +265,24 @@ export const QuickSoundBar: React.FC<QuickSoundBarProps> = ({
             <span className="w-10 text-right tabular-nums text-[11px]">
               {Math.round((settings.voiceVolume ?? 1) * 100)}%
             </span>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <span className="w-20 shrink-0 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+              Echo / Raum
+            </span>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              step={5}
+              data-testid="echo-slider"
+              aria-label="Echo und Raumtiefe"
+              value={echoLevel}
+              onChange={(e) => onUpdateFineTune({ echo: Number(e.target.value) })}
+              className="flex-1 accent-[#f0324b]"
+            />
+            <span className="w-10 text-right tabular-nums text-[11px]">{echoLevel}%</span>
           </div>
         </div>
       )}
