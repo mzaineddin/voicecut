@@ -9,7 +9,13 @@ import React, {
   useState,
 } from 'react';
 import { Music, Plus, Scissors } from 'lucide-react';
-import { getClipEffectiveDuration, getClipGapBefore, type AudioClip, type BackgroundMusic } from '../types';
+import {
+  getClipEffectiveDuration,
+  getClipGapBefore,
+  hasCustomClipEffects,
+  type AudioClip,
+  type BackgroundMusic,
+} from '../types';
 
 export interface AudioTimelineHandle {
   /** Direct 60fps DOM scroll sync during playback — zero React re-renders! */
@@ -129,6 +135,7 @@ const ClipBlock = memo<ClipBlockProps>(
     }, [clip, innerWidth]);
 
     const isCrimson = isSelected || isBeingReplaced;
+    const hasFx = hasCustomClipEffects(clip);
 
     return (
       <button
@@ -164,6 +171,16 @@ const ClipBlock = memo<ClipBlockProps>(
             index + 1
           )}
         </span>
+
+        {hasFx && (
+          <span
+            data-testid={`timeline-clip-fx-${index}`}
+            className="pointer-events-none absolute top-1 right-1.5 z-10 rounded px-1 py-0.2 text-[9px] font-bold tracking-wide text-white"
+            style={{ backgroundColor: 'rgba(240, 50, 75, 0.88)' }}
+          >
+            FX
+          </span>
+        )}
 
         {widthPx >= 62 && (
           <span className="pointer-events-none absolute right-1.5 bottom-1 z-10 rounded bg-black/25 px-1 text-[9px] font-medium text-white/85 tabular-nums">

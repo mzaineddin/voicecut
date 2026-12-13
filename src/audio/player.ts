@@ -161,10 +161,13 @@ export class TimelinePlayer {
     music?: BackgroundMusic | null,
   ): string {
     const clipSig = clips
-      .map(
-        (c) =>
-          `${c.id}:${c.trimStart.toFixed(3)}-${c.trimEnd.toFixed(3)}@${(c.gapBefore ?? 0).toFixed(2)}`,
-      )
+      .map((c) => {
+        const fx = c.effects;
+        const fxSig = fx
+          ? `v${Math.round((fx.volume ?? 1) * 100)}e${fx.echo ?? 'p'}p${fx.voicePreset ?? 'p'}s${Math.round((fx.speed ?? 1) * 100)}f${Math.round((fx.fadeIn ?? 0) * 10)}-${Math.round((fx.fadeOut ?? 0) * 10)}`
+          : '';
+        return `${c.id}:${c.trimStart.toFixed(3)}-${c.trimEnd.toFixed(3)}@${(c.gapBefore ?? 0).toFixed(2)}#${fxSig}`;
+      })
       .join('|');
     const setSig = [
       settings?.voicePreset ?? 'original',

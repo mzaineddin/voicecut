@@ -17,12 +17,15 @@ import {
 import {
   getClipEffectiveDuration,
   getClipGapBefore,
+  getClipSpeed,
   getClipTimelineSpan,
   VOICE_PRESET_INFO,
   type AudioClip,
   type AudioEnhancementSettings,
   type BackgroundMusic,
   type BrowserCapabilities,
+  type ClipAudioEffects,
+  type ExportFormat,
   type Project,
   type ThemeMode,
   type VoicePreset,
@@ -60,7 +63,11 @@ import { QuickSoundBar } from './components/QuickSoundBar';
 import { ClipActionBar } from './components/ClipActionBar';
 import { MusicControlsBar } from './components/MusicControlsBar';
 import { ExportSheet } from './components/ExportSheet';
-import { SettingsSheet } from './components/SettingsSheet';
+import {
+  DEFAULT_EXPORT_FORMAT_KEY,
+  loadDefaultExportFormat,
+  SettingsSheet,
+} from './components/SettingsSheet';
 import { ProjectsView } from './components/ProjectsView';
 
 const THEME_STORAGE_KEY = 'voicecut_theme';
@@ -77,6 +84,9 @@ function loadInitialTheme(): ThemeMode {
 
 export default function App() {
   const [theme, setTheme] = useState<ThemeMode>(loadInitialTheme);
+  const [defaultExportFormat, setDefaultExportFormat] = useState<ExportFormat>(
+    loadDefaultExportFormat,
+  );
   const [view, setView] = useState<'recorder' | 'projects'>('recorder');
   const [isLoading, setIsLoading] = useState(true);
 
@@ -668,7 +678,9 @@ export default function App() {
 
     const { clipIndex, offsetInClip } = splitTarget;
     const target = clips[clipIndex];
-    const splitPoint = Number((target.trimStart + offsetInClip).toFixed(3));
+    const splitPoint = Number(
+      Math.min(target.trimEnd - 0.05, target.trimStart + offsetInClip * getClipSpeed(target)).toFixed(3),
+    );
 
     const leftClip: AudioClip = {
       ...target,
@@ -680,6 +692,7 @@ export default function App() {
       trimStart: splitPoint,
       trimEnd: target.trimEnd,
       peaks: [...target.peaks],
+      effects: target.effects ? { ...target.effects } : undefined,
       createdAt: Date.now(),
       gapBefore: undefined,
     };
@@ -1150,6 +1163,59 @@ export default function App() {
     [selectedClip, project, clips, refreshProjectList],
   );
 
+  const handleUpdateSelectedClipEffects = useCallback(
+    async (effects: ClipAudioEffects | undefined) => {
+      if (!selectedClip || !project) return;
+      playerRef.current?.stop();
+
+      const updatedClip: AudioClip = {
+        ...selectedClip,
+        effects,
+      };
+      const nextClips = clips.map((c) => (c.id === updatedClip.id ? updatedClip : c));
+      const nextTotal = nextClips.reduce((sum, c) => sum + getClipTimelineSpan(c), 0);
+      setClips(nextClips);
+      await saveClip(updatedClip);
+      const updatedProject = await saveProject({
+        ...project,
+        totalDuration: nextTotal,
+      });
+      setProject(updatedProject);
+      void refreshProjectList();
+    },
+    [selectedClip, project, clips, refreshProjectList],
+  );
+
+  const handleDuplicateSelectedClip = useCallback(async () => {
+    if (!selectedClip || !project || isRecording || selectedClipIndex < 0) return;
+    playerRef.current?.stop();
+    triggerHaptic(12);
+
+    const copyClip: AudioClip = {
+      ...selectedClip,
+      id: createId('clip'),
+      createdAt: Date.now(),
+      peaks: [...selectedClip.peaks],
+      effects: selectedClip.effects ? { ...selectedClip.effects } : undefined,
+      gapBefore: undefined,
+    };
+
+    const existingBuf = playerRef.current?.getCache().get(selectedClip.id);
+    if (existingBuf) {
+      playerRef.current?.cacheBuffer(copyClip.id, existingBuf);
+    }
+
+    const nextClips = [...clips];
+    nextClips.splice(selectedClipIndex + 1, 0, copyClip);
+
+    const savedProject = await saveClipAndUpdateProject(project, copyClip, nextClips);
+    setClips(nextClips);
+    setProject(savedProject);
+    setSelectedClipId(copyClip.id);
+    void refreshProjectList();
+    showToast('Abschnitt kopiert');
+  }, [selectedClip, selectedClipIndex, project, isRecording, clips, refreshProjectList, showToast]);
+
   // Project Management Handlers
   const openProjectById = useCallback(async (projectId: string) => {
     playerRef.current?.stop();
@@ -1571,15 +1637,18 @@ export default function App() {
             totalClips={clips.length}
             isPlaying={isPlaying}
             isReplacingArmed={replacingClipId === selectedClip.id}
+            projectEcho={project.audioSettings.echo ?? 0}
             onPlaySolo={() => void handlePlaySelectedClip()}
             onStopPlay={() => playerRef.current?.stop()}
             onToggleReplace={() =>
               setReplacingClipId((prev) => (prev === selectedClip.id ? null : selectedClip.id))
             }
+            onDuplicate={() => void handleDuplicateSelectedClip()}
             onMoveLeft={() => void handleMoveSelectedClip(-1)}
             onMoveRight={() => void handleMoveSelectedClip(1)}
             onUpdateTrim={(start, end) => void handleTrimSelectedClip(start, end)}
             onUpdateGapBefore={(gap) => void handleUpdateSelectedClipGap(gap)}
+            onUpdateEffects={(fx) => void handleUpdateSelectedClipEffects(fx)}
             onDelete={() => void handleDeleteSelectedClip()}
             onClose={() => {
               setSelectedClipId(null);
@@ -1771,6 +1840,7 @@ export default function App() {
           totalDuration={savedTotalDuration}
           bufferCache={playerRef.current?.getCache() ?? new Map()}
           capabilities={capabilities}
+          defaultFormat={defaultExportFormat}
           onRenameProject={(newName) => void handleRenameProject(project.id, newName)}
           onClose={() => setShowExport(false)}
         />
@@ -1782,6 +1852,15 @@ export default function App() {
           project={project}
           hasClips={clips.length > 0}
           isPlaying={isPlaying}
+          defaultExportFormat={defaultExportFormat}
+          onChangeDefaultExportFormat={(fmt) => {
+            setDefaultExportFormat(fmt);
+            try {
+              localStorage.setItem(DEFAULT_EXPORT_FORMAT_KEY, fmt);
+            } catch {
+              // ignore
+            }
+          }}
           onToggleTestPlay={() => void handleTogglePlayAll()}
           onChangeTheme={setTheme}
           onUpdateProject={handleUpdateProject}

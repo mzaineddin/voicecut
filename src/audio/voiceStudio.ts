@@ -386,6 +386,61 @@ export function applyStudioEcho(
 }
 
 /**
+ * Analog-style Phase-Locked Sub-Octave Vocal Bass Synthesizer (55–135 Hz).
+ * Tracks the speaker's natural vocal fundamental via zero-crossings + smooth envelope
+ * and generates a clean, warm sub-octave chest foundation underneath — makes voices sound
+ * dramatically deeper and heavier like CapCut / Movie Trailer / Neumann studio mics with 0% robot glitches!
+ */
+function applySubOctaveBass(
+  samples: Float32Array,
+  sampleRate: number,
+  amount: number, // 0..1
+): Float32Array {
+  if (samples.length === 0 || amount <= 0.01) return samples;
+
+  // Isolate clean vocal fundamental band (95–210 Hz)
+  const fund = applyBiquad(
+    applyBiquad(samples, makeHighPass(90, 0.707, sampleRate)),
+    makeLowPass(215, 0.707, sampleRate),
+  );
+
+  const subRaw = new Float32Array(samples.length);
+  const att = Math.exp(-1 / (sampleRate * 0.008));
+  const rel = Math.exp(-1 / (sampleRate * 0.055));
+  let env = 0;
+  let flip = 1;
+  let prev = 0;
+
+  for (let i = 0; i < fund.length; i++) {
+    const v = fund[i];
+    const absV = Math.abs(v);
+    env = absV > env ? att * env + (1 - att) * absV : rel * env + (1 - rel) * absV;
+    // Toggle polarity on rising zero-crossings -> exact frequency/2 (1 octave down)
+    if (prev <= 0 && v > 0) {
+      flip = -flip;
+    }
+    prev = v;
+    subRaw[i] = flip * env;
+  }
+
+  // Smooth the square sub-octave into a pure, round, warm sine-like chest sub (55–145 Hz)
+  const subClean = applyBiquad(
+    applyBiquad(
+      applyBiquad(subRaw, makeLowPass(145, 0.707, sampleRate)),
+      makeLowPass(145, 0.707, sampleRate),
+    ),
+    makeHighPass(52, 0.707, sampleRate),
+  );
+
+  const mix = Math.min(0.85, amount * 0.75);
+  const out = new Float32Array(samples.length);
+  for (let i = 0; i < samples.length; i++) {
+    out[i] = samples[i] + subClean[i] * mix;
+  }
+  return out;
+}
+
+/**
  * Natural Sub-Harmonic Chest Warmth Exciter (MaxxBass / Neumann proximity style).
  * Synthesizes clean, phase-locked chest resonance (75–180 Hz) from the voice's fundamental
  * and blends it subtly underneath — gives unmistakable studio depth & warmth with ZERO robotic artifacts!
@@ -548,6 +603,40 @@ export function applyVoicePreset(
       warmDrive: 0.42,
       parallelMix: 0.92,
     });
+  } else if (preset === 'ultrabass') {
+    // Ultra Bass / CapCut Deep Trailer Voice: real sub-octave chest foundation + massive warm low end!
+    x = applyBiquad(x, makeHighPass(52, 0.707, sampleRate));
+    x = applySubOctaveBass(x, sampleRate, 0.78);
+    x = applyChestWarmthExciter(x, sampleRate, 1.0);
+    x = applyBiquad(x, makeLowShelf(155, 9.2, sampleRate));
+    x = applyBiquad(x, makePeaking(215, 0.95, 4.0, sampleRate));
+    x = applyBiquad(x, makePeaking(1850, 1.0, -4.0, sampleRate));
+    x = applyBiquad(x, makeHighShelf(5000, -4.5, sampleRate));
+    x = applyDeEsser(x, sampleRate, 0.7);
+    x = applyStudioCompressor(x, sampleRate, {
+      thresholdDb: -16,
+      ratio: 3.8,
+      makeupGainDb: 4.2,
+      warmDrive: 0.45,
+      parallelMix: 0.94,
+    });
+  } else if (preset === 'cinematic') {
+    // Kino Hall: deep storytelling voice + lush built-in CapCut cinematic studio reverb!
+    x = applyBiquad(x, makeHighPass(58, 0.707, sampleRate));
+    x = applySubOctaveBass(x, sampleRate, 0.45);
+    x = applyChestWarmthExciter(x, sampleRate, 0.85);
+    x = applyBiquad(x, makeLowShelf(165, 7.2, sampleRate));
+    x = applyBiquad(x, makePeaking(260, 1.0, 2.8, sampleRate));
+    x = applyBiquad(x, makePeaking(2800, 1.1, 2.2, sampleRate)); // clear cinema intelligibility
+    x = applyBiquad(x, makeHighShelf(6500, -2.5, sampleRate));
+    x = applyDeEsser(x, sampleRate, 0.65);
+    x = applyStudioCompressor(x, sampleRate, {
+      thresholdDb: -17,
+      ratio: 3.4,
+      makeupGainDb: 4.0,
+      warmDrive: 0.32,
+      parallelMix: 0.9,
+    });
   } else if (preset === 'soft') {
     // Velvety, calm, cozy ASMR/storytelling tone
     x = applyBiquad(x, makeHighPass(85, 0.707, sampleRate));
@@ -585,11 +674,14 @@ export function applyVoicePreset(
   const voiceVolume = fineTune?.voiceVolume ?? 1.0;
 
   if (Math.abs(warmth) >= 4) {
-    const db = (warmth / 100) * 6.5; // -6.5 dB .. +6.5 dB @ 175 Hz
+    const db = (warmth / 100) * 7.5; // -7.5 dB .. +7.5 dB @ 170 Hz
     if (warmth > 20) {
-      x = applyChestWarmthExciter(x, sampleRate, ((warmth - 20) / 80) * 0.55);
+      x = applyChestWarmthExciter(x, sampleRate, ((warmth - 20) / 80) * 0.65);
     }
-    x = applyBiquad(x, makeLowShelf(175, db, sampleRate));
+    if (warmth > 45) {
+      x = applySubOctaveBass(x, sampleRate, ((warmth - 45) / 55) * 0.55);
+    }
+    x = applyBiquad(x, makeLowShelf(170, db, sampleRate));
   }
 
   if (Math.abs(clarity) >= 4) {
@@ -610,7 +702,8 @@ export function applyVoicePreset(
     x = out;
   }
 
-  const echo = fineTune?.echo ?? 0;
+  const basePresetEcho = preset === 'cinematic' ? 42 : 0;
+  const echo = Math.min(100, Math.max(basePresetEcho, fineTune?.echo ?? 0));
   if (echo >= 4) {
     x = applyStudioEcho(x, sampleRate, echo);
   }

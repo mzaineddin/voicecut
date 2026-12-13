@@ -1,4 +1,4 @@
-import type { AudioClip, AudioEnhancementSettings, BackgroundMusic } from '../types';
+import type { AudioClip, AudioEnhancementSettings, BackgroundMusic, ClipAudioEffects } from '../types';
 import { getAudioContextConstructor } from './capabilities';
 import { applyVoicePreset, removeAmbientNoise } from './voiceStudio';
 
@@ -386,22 +386,29 @@ export function normalizeLoudness(samples: Float32Array): Float32Array {
 }
 
 /**
- * Merges ordered AudioClips into a single gapless mono PCM buffer with zero artificial pauses.
- * Applies a 2ms boundary micro-fade to eliminate digital clicks without inserting any silence.
+ * Merges ordered AudioClips into a single gapless mono PCM buffer with optional per-clip
+ * CapCut-style FX (individual volume, echo with natural overlap-add tail, voice preset, speed, fades)
+ * and intentional silent timeline gaps (`gapsBeforeSec`).
  */
 export function stitchSegmentsGapless(
   segments: Float32Array[],
   sampleRate: number,
   settings?: Partial<AudioEnhancementSettings>,
   gapsBeforeSec?: number[],
+  clipEffectsList?: Array<ClipAudioEffects | undefined>,
 ): PCMData {
-  const processedEntries: Array<{ samples: Float32Array; gapSamples: number }> = [];
+  const processedEntries: Array<{
+    samples: Float32Array;
+    gapSamples: number;
+    fx?: ClipAudioEffects;
+  }> = [];
 
   for (let idx = 0; idx < segments.length; idx++) {
     let seg = segments[idx];
     if (seg.length === 0) continue;
     const gapSec = Math.max(0, gapsBeforeSec?.[idx] ?? 0);
     const gapSamples = gapSec > 0.005 ? Math.round(gapSec * sampleRate) : 0;
+    const fx = clipEffectsList?.[idx];
 
     if (settings?.noiseReduction) {
       seg = applyNoiseReduction(seg, sampleRate);
@@ -409,74 +416,189 @@ export function stitchSegmentsGapless(
     if (settings?.trimSilence) {
       seg = trimSilenceFromSamples(seg, sampleRate);
     }
+
+    // Per-clip speed/pitch (e.g. 0.85x slower/deeper or 1.2x faster hook)
+    const speed = fx?.speed !== undefined ? Math.max(0.75, Math.min(1.35, fx.speed)) : 1.0;
+    if (Math.abs(speed - 1.0) >= 0.02 && seg.length > 0) {
+      seg = resampleLinear(seg, sampleRate, Math.round(sampleRate / speed));
+    }
+
+    // Per-clip smooth fade-in / fade-out
+    const fadeInSamples = fx?.fadeIn && fx.fadeIn >= 0.04 ? Math.min(seg.length, Math.round(fx.fadeIn * sampleRate)) : 0;
+    const fadeOutSamples = fx?.fadeOut && fx.fadeOut >= 0.04 ? Math.min(seg.length, Math.round(fx.fadeOut * sampleRate)) : 0;
+    if ((fadeInSamples > 0 || fadeOutSamples > 0) && seg.length > 0) {
+      const faded = new Float32Array(seg);
+      for (let i = 0; i < fadeInSamples; i++) {
+        faded[i] *= i / fadeInSamples;
+      }
+      for (let i = 0; i < fadeOutSamples; i++) {
+        faded[faded.length - 1 - i] *= i / fadeOutSamples;
+      }
+      seg = faded;
+    }
+
     if (seg.length > 0) {
-      processedEntries.push({ samples: seg, gapSamples });
+      processedEntries.push({ samples: seg, gapSamples, fx });
     }
   }
 
   const totalLength = processedEntries.reduce((sum, e) => sum + e.gapSamples + e.samples.length, 0);
-  let merged: Float32Array = new Float32Array(totalLength);
+  if (totalLength === 0) {
+    return {
+      sampleRate,
+      channels: [new Float32Array(0)],
+      length: 0,
+      duration: 0,
+    };
+  }
+
+  const hasPerClipAudioFx = processedEntries.some(({ fx }) => {
+    if (!fx) return false;
+    return (
+      (fx.volume !== undefined && Math.abs(fx.volume - 1) >= 0.02) ||
+      fx.echo !== undefined ||
+      fx.voicePreset !== undefined
+    );
+  });
 
   // Tiny 2ms edge fade prevents splice clicks without adding 1ms of pause
   const microFade = Math.min(Math.floor(sampleRate * 0.002), 96);
-  let offset = 0;
+  let merged: Float32Array;
 
-  for (let idx = 0; idx < processedEntries.length; idx++) {
-    const { samples: seg, gapSamples } = processedEntries[idx];
-    // Preserve intentional user-placed timeline pause (digital silence) before this clip!
-    offset += gapSamples;
-    merged.set(seg, offset);
+  if (!hasPerClipAudioFx) {
+    merged = new Float32Array(totalLength);
+    let offset = 0;
+    for (let idx = 0; idx < processedEntries.length; idx++) {
+      const { samples: seg, gapSamples } = processedEntries[idx];
+      offset += gapSamples;
+      merged.set(seg, offset);
 
-    if (seg.length > microFade * 2) {
-      if (idx > 0 || gapSamples > 0) {
-        for (let i = 0; i < microFade; i++) {
-          merged[offset + i] *= i / microFade;
+      if (seg.length > microFade * 2) {
+        if (idx > 0 || gapSamples > 0) {
+          for (let i = 0; i < microFade; i++) {
+            merged[offset + i] *= i / microFade;
+          }
+        }
+        if (idx < processedEntries.length - 1) {
+          const tailStart = offset + seg.length - microFade;
+          for (let i = 0; i < microFade; i++) {
+            merged[tailStart + i] *= 1 - i / microFade;
+          }
         }
       }
-      if (idx < processedEntries.length - 1) {
-        const tailStart = offset + seg.length - microFade;
-        for (let i = 0; i < microFade; i++) {
-          merged[tailStart + i] *= 1 - i / microFade;
-        }
-      }
+      offset += seg.length;
     }
-    offset += seg.length;
-  }
 
-  // Clean transparent linear preamp lift for quiet raw iPhone recordings (zero coloration/compression!):
-  // Raw iOS MEMS mic without telephony AGC often peaks around 0.12-0.25 (-18 dBFS).
-  // Gently lifting quiet clips up toward -2.5 dBFS (0.75 peak, max +14 dB) makes Original sound
-  // 100% natural AND loud like Apple Voice Memos without altering tone or dynamics!
-  if (merged.length > 0 && !settings?.normalizeLoudness) {
-    let peak = 0;
-    for (let i = 0; i < merged.length; i++) {
-      const abs = Math.abs(merged[i]);
-      if (abs > peak) peak = abs;
-    }
-    if (peak > 0.008 && peak < 0.65) {
-      const gain = Math.min(5.0, 0.78 / peak);
-      const lifted = new Float32Array(merged.length);
+    // Clean transparent linear preamp lift for quiet raw iPhone recordings
+    if (merged.length > 0 && !settings?.normalizeLoudness) {
+      let peak = 0;
       for (let i = 0; i < merged.length; i++) {
-        lifted[i] = Math.max(-0.98, Math.min(0.98, merged[i] * gain));
+        const abs = Math.abs(merged[i]);
+        if (abs > peak) peak = abs;
       }
-      merged = lifted;
+      if (peak > 0.008 && peak < 0.65) {
+        const gain = Math.min(5.0, 0.78 / peak);
+        const lifted = new Float32Array(merged.length);
+        for (let i = 0; i < merged.length; i++) {
+          lifted[i] = Math.max(-0.98, Math.min(0.98, merged[i] * gain));
+        }
+        merged = lifted;
+      }
     }
-  }
 
-  const needsVoiceProcessing =
-    (settings?.voicePreset && settings.voicePreset !== 'original') ||
-    Math.abs(settings?.warmth ?? 0) >= 4 ||
-    Math.abs(settings?.clarity ?? 0) >= 4 ||
-    Math.abs((settings?.voiceVolume ?? 1) - 1) >= 0.02 ||
-    (settings?.echo ?? 0) >= 4;
+    const needsVoiceProcessing =
+      (settings?.voicePreset && settings.voicePreset !== 'original') ||
+      Math.abs(settings?.warmth ?? 0) >= 4 ||
+      Math.abs(settings?.clarity ?? 0) >= 4 ||
+      Math.abs((settings?.voiceVolume ?? 1) - 1) >= 0.02 ||
+      (settings?.echo ?? 0) >= 4;
 
-  if (needsVoiceProcessing && merged.length > 0) {
-    merged = applyVoicePreset(merged, sampleRate, settings?.voicePreset ?? 'original', {
-      warmth: settings?.warmth ?? 0,
-      clarity: settings?.clarity ?? 0,
-      voiceVolume: settings?.voiceVolume ?? 1,
-      echo: settings?.echo ?? 0,
-    });
+    if (needsVoiceProcessing && merged.length > 0) {
+      merged = applyVoicePreset(merged, sampleRate, settings?.voicePreset ?? 'original', {
+        warmth: settings?.warmth ?? 0,
+        clarity: settings?.clarity ?? 0,
+        voiceVolume: settings?.voiceVolume ?? 1,
+        echo: settings?.echo ?? 0,
+      });
+    }
+  } else {
+    // Per-Clip CapCut FX Engine: each clip gets its own Voice Preset, Volume & Echo (with smooth overlap-add tail!)
+    let globalPeak = 0;
+    for (const { samples } of processedEntries) {
+      for (let i = 0; i < samples.length; i++) {
+        const a = Math.abs(samples[i]);
+        if (a > globalPeak) globalPeak = a;
+      }
+    }
+    const preampGain =
+      !settings?.normalizeLoudness && globalPeak > 0.008 && globalPeak < 0.65
+        ? Math.min(5.0, 0.78 / globalPeak)
+        : 1.0;
+
+    merged = new Float32Array(totalLength);
+    let offset = 0;
+
+    for (let idx = 0; idx < processedEntries.length; idx++) {
+      const { samples: rawSeg, gapSamples, fx } = processedEntries[idx];
+      offset += gapSamples;
+
+      // Apply transparent preamp lift + micro-fade to clean segment copy
+      let seg = new Float32Array(rawSeg.length);
+      for (let i = 0; i < rawSeg.length; i++) {
+        seg[i] = Math.max(-0.98, Math.min(0.98, rawSeg[i] * preampGain));
+      }
+      if (seg.length > microFade * 2) {
+        if (idx > 0 || gapSamples > 0) {
+          for (let i = 0; i < microFade; i++) seg[i] *= i / microFade;
+        }
+        if (idx < processedEntries.length - 1) {
+          const tailStart = seg.length - microFade;
+          for (let i = 0; i < microFade; i++) seg[tailStart + i] *= 1 - i / microFade;
+        }
+      }
+
+      const clipPreset = fx?.voicePreset ?? settings?.voicePreset ?? 'original';
+      const clipEcho = fx?.echo !== undefined ? fx.echo : (settings?.echo ?? 0);
+      const clipVol = (settings?.voiceVolume ?? 1.0) * (fx?.volume ?? 1.0);
+      const hasEchoTail = clipEcho >= 4 || clipPreset === 'cinematic';
+
+      // Pad 0.65s zero tail before Echo DSP so a split clip's echo rings smoothly across the next pause/clip!
+      const tailPad = hasEchoTail ? Math.min(Math.round(sampleRate * 0.65), Math.max(0, totalLength - offset - seg.length)) : 0;
+      let inputForDsp = seg;
+      if (tailPad > 0) {
+        inputForDsp = new Float32Array(seg.length + tailPad);
+        inputForDsp.set(seg, 0);
+      }
+
+      const needsClipDsp =
+        clipPreset !== 'original' ||
+        Math.abs(settings?.warmth ?? 0) >= 4 ||
+        Math.abs(settings?.clarity ?? 0) >= 4 ||
+        Math.abs(clipVol - 1) >= 0.02 ||
+        clipEcho >= 4;
+
+      const processed = needsClipDsp
+        ? applyVoicePreset(inputForDsp, sampleRate, clipPreset, {
+            warmth: settings?.warmth ?? 0,
+            clarity: settings?.clarity ?? 0,
+            voiceVolume: clipVol,
+            echo: clipEcho,
+          })
+        : inputForDsp;
+
+      // Overlap-add into final timeline buffer with soft ceiling protection
+      const writeLen = Math.min(processed.length, totalLength - offset);
+      for (let i = 0; i < writeLen; i++) {
+        let sum = merged[offset + i] + processed[i];
+        const absS = Math.abs(sum);
+        if (absS > 0.88) {
+          sum = Math.sign(sum) * (0.88 + 0.06 * Math.tanh((absS - 0.88) / 0.06));
+        }
+        merged[offset + i] = sum;
+      }
+
+      offset += seg.length;
+    }
   }
 
   if (settings?.normalizeLoudness && merged.length > 0) {
@@ -582,6 +704,7 @@ export async function mergeClipsToPCM(
 
   const segments: Float32Array[] = [];
   const gapsBeforeSec: number[] = [];
+  const clipEffectsList: Array<ClipAudioEffects | undefined> = [];
   let chosenRate = targetSampleRate;
 
   for (let i = 0; i < clips.length; i++) {
@@ -600,9 +723,10 @@ export async function mergeClipsToPCM(
     const aligned = resampleLinear(samples, sampleRate, chosenRate);
     segments.push(aligned);
     gapsBeforeSec.push(Math.max(0, clip.gapBefore ?? 0));
+    clipEffectsList.push(clip.effects);
   }
 
-  let result = stitchSegmentsGapless(segments, chosenRate, settings, gapsBeforeSec);
+  let result = stitchSegmentsGapless(segments, chosenRate, settings, gapsBeforeSec, clipEffectsList);
 
   if (music && music.volume > 0.001 && result.length > 0) {
     let musicBuf = bufferCache?.get(music.id);

@@ -169,11 +169,11 @@ describe('VoiceCut Audio Processor & Exporter', () => {
     expect(speechAfter).toBeGreaterThan(0.15);
   });
 
-  it('applies natural studio voice presets (studio, deep, soft, bright) + fine-tuning without clipping', () => {
+  it('applies natural studio voice presets (studio, deep, ultrabass, cinematic, soft, bright) + fine-tuning without clipping', () => {
     const sr = 44100;
     const voice = makeSine(180, 0.35, sr, 0.35);
 
-    for (const preset of ['studio', 'deep', 'soft', 'bright'] as const) {
+    for (const preset of ['studio', 'deep', 'ultrabass', 'cinematic', 'soft', 'bright'] as const) {
       const out = applyVoicePreset(voice, sr, preset, {
         warmth: 40,
         clarity: -20,
@@ -188,6 +188,39 @@ describe('VoiceCut Audio Processor & Exporter', () => {
       expect(maxAbs).toBeGreaterThan(0.1);
       expect(maxAbs).toBeLessThanOrEqual(0.95);
     }
+  });
+
+  it('applies per-clip CapCut FX (volume, echo tail carry-over, preset, speed, fades) independently per clip', () => {
+    const sr = 44100;
+    const seg1 = makeSine(220, 0.4, sr, 0.25);
+    const seg2 = makeSine(330, 0.4, sr, 0.25);
+
+    const pcm = stitchSegmentsGapless(
+      [seg1, seg2],
+      sr,
+      { voicePreset: 'original', echo: 0 },
+      [0, 0.5],
+      [
+        { volume: 1.5, echo: 75, voicePreset: 'ultrabass', fadeIn: 0.05 },
+        { volume: 0.6, speed: 0.8, fadeOut: 0.05 },
+      ],
+    );
+
+    // seg1 (0.4s) + gap (0.5s) + seg2 slowed to 0.8x (0.5s) = ~1.4s total!
+    expect(pcm.duration).toBeCloseTo(1.4, 1);
+
+    // Check echo tail from Clip 1 rings naturally into the 0.5s silent gap!
+    let gapTailPeak = 0;
+    let maxPeak = 0;
+    const gapStart = Math.round(sr * 0.45);
+    const gapEnd = Math.round(sr * 0.82);
+    for (let i = 0; i < pcm.length; i++) {
+      const a = Math.abs(pcm.channels[0][i]);
+      if (a > maxPeak) maxPeak = a;
+      if (i >= gapStart && i <= gapEnd && a > gapTailPeak) gapTailPeak = a;
+    }
+    expect(gapTailPeak).toBeGreaterThan(0.02);
+    expect(maxPeak).toBeLessThanOrEqual(0.96);
   });
 
   it('applies CapCut-style warm studio echo tail without clipping and preserves intentional clip gaps', () => {

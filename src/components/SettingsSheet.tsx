@@ -9,33 +9,62 @@ import {
   Sparkles,
   Play,
   Square,
+  Mic,
+  Download,
 } from 'lucide-react';
 import {
   VOICE_PRESET_INFO,
   type AudioEnhancementSettings,
+  type ExportFormat,
   type Project,
   type ThemeMode,
   type VoicePreset,
 } from '../types';
+
+export const DEFAULT_EXPORT_FORMAT_KEY = 'voicecut_default_export_format';
+
+export function loadDefaultExportFormat(): ExportFormat {
+  try {
+    const saved = localStorage.getItem(DEFAULT_EXPORT_FORMAT_KEY);
+    if (saved === 'mp3' || saved === 'wav' || saved === 'mp4' || saved === 'm4a') {
+      return saved;
+    }
+  } catch {
+    // ignore
+  }
+  return 'mp3';
+}
 
 interface SettingsSheetProps {
   theme: ThemeMode;
   project: Project;
   hasClips: boolean;
   isPlaying: boolean;
+  defaultExportFormat: ExportFormat;
+  onChangeDefaultExportFormat: (fmt: ExportFormat) => void;
   onToggleTestPlay: () => void;
   onChangeTheme: (theme: ThemeMode) => void;
   onUpdateProject: (patch: Partial<Project>) => void;
   onClose: () => void;
 }
 
-const PRESET_ORDER: VoicePreset[] = ['original', 'studio', 'deep', 'soft', 'bright'];
+const PRESET_ORDER: VoicePreset[] = [
+  'original',
+  'studio',
+  'deep',
+  'ultrabass',
+  'cinematic',
+  'soft',
+  'bright',
+];
 
 export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   theme,
   project,
   hasClips,
   isPlaying,
+  defaultExportFormat,
+  onChangeDefaultExportFormat,
   onToggleTestPlay,
   onChangeTheme,
   onUpdateProject,
@@ -57,6 +86,15 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
       audioSettings: {
         ...project.audioSettings,
         voicePreset: preset,
+      },
+    });
+  };
+
+  const patchAudioSettings = (patch: Partial<AudioEnhancementSettings>) => {
+    onUpdateProject({
+      audioSettings: {
+        ...project.audioSettings,
+        ...patch,
       },
     });
   };
@@ -172,6 +210,74 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
               );
             })}
           </div>
+
+          {/* Direct Studio Fine-Tuning Sliders inside Settings */}
+          <div
+            className="mt-3 space-y-2.5 rounded-2xl border p-3 text-xs"
+            style={{
+              backgroundColor: 'var(--bg-elevated)',
+              borderColor: 'var(--border-subtle)',
+            }}
+          >
+            <div className="flex items-center gap-2.5">
+              <span className="w-20 shrink-0 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                Tiefe / Bass
+              </span>
+              <input
+                type="range"
+                min={-100}
+                max={100}
+                step={5}
+                value={project.audioSettings.warmth ?? 0}
+                onChange={(e) => patchAudioSettings({ warmth: Number(e.target.value) })}
+                className="flex-1 accent-[#f0324b]"
+              />
+              <span className="w-10 text-right tabular-nums text-[11px]">
+                {(project.audioSettings.warmth ?? 0) > 0
+                  ? `+${project.audioSettings.warmth}`
+                  : (project.audioSettings.warmth ?? 0)}
+                %
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2.5">
+              <span className="w-20 shrink-0 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                Echo / Raum
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                step={5}
+                value={project.audioSettings.echo ?? 0}
+                onChange={(e) => patchAudioSettings({ echo: Number(e.target.value) })}
+                className="flex-1 accent-[#f0324b]"
+              />
+              <span className="w-10 text-right tabular-nums text-[11px]">
+                {project.audioSettings.echo ?? 0}%
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2.5">
+              <span className="w-20 shrink-0 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                Lautstärke
+              </span>
+              <input
+                type="range"
+                min={50}
+                max={200}
+                step={5}
+                value={Math.round((project.audioSettings.voiceVolume ?? 1) * 100)}
+                onChange={(e) =>
+                  patchAudioSettings({ voiceVolume: Number(e.target.value) / 100 })
+                }
+                className="flex-1 accent-[#2c9c90]"
+              />
+              <span className="w-10 text-right tabular-nums text-[11px]">
+                {Math.round((project.audioSettings.voiceVolume ?? 1) * 100)}%
+              </span>
+            </div>
+          </div>
         </div>
 
         {/* Optional Audio Enhancements */}
@@ -226,6 +332,74 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
               );
             })}
           </div>
+
+          {/* Direct Studio Fine-Tuning Sliders inside Settings */}
+          <div
+            className="mt-3 space-y-2.5 rounded-2xl border p-3 text-xs"
+            style={{
+              backgroundColor: 'var(--bg-elevated)',
+              borderColor: 'var(--border-subtle)',
+            }}
+          >
+            <div className="flex items-center gap-2.5">
+              <span className="w-20 shrink-0 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                Tiefe / Bass
+              </span>
+              <input
+                type="range"
+                min={-100}
+                max={100}
+                step={5}
+                value={project.audioSettings.warmth ?? 0}
+                onChange={(e) => patchAudioSettings({ warmth: Number(e.target.value) })}
+                className="flex-1 accent-[#f0324b]"
+              />
+              <span className="w-10 text-right tabular-nums text-[11px]">
+                {(project.audioSettings.warmth ?? 0) > 0
+                  ? `+${project.audioSettings.warmth}`
+                  : (project.audioSettings.warmth ?? 0)}
+                %
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2.5">
+              <span className="w-20 shrink-0 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                Echo / Raum
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                step={5}
+                value={project.audioSettings.echo ?? 0}
+                onChange={(e) => patchAudioSettings({ echo: Number(e.target.value) })}
+                className="flex-1 accent-[#f0324b]"
+              />
+              <span className="w-10 text-right tabular-nums text-[11px]">
+                {project.audioSettings.echo ?? 0}%
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2.5">
+              <span className="w-20 shrink-0 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                Lautstärke
+              </span>
+              <input
+                type="range"
+                min={50}
+                max={200}
+                step={5}
+                value={Math.round((project.audioSettings.voiceVolume ?? 1) * 100)}
+                onChange={(e) =>
+                  patchAudioSettings({ voiceVolume: Number(e.target.value) / 100 })
+                }
+                className="flex-1 accent-[#2c9c90]"
+              />
+              <span className="w-10 text-right tabular-nums text-[11px]">
+                {Math.round((project.audioSettings.voiceVolume ?? 1) * 100)}%
+              </span>
+            </div>
+          </div>
         </div>
 
         {/* Teleprompter Toggle */}
@@ -273,6 +447,38 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
           </button>
         </div>
 
+        {/* Default Export Format */}
+        <div className="mb-5">
+          <div
+            className="mb-2 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider"
+            style={{ color: 'var(--text-muted)' }}
+          >
+            <Download size={13} /> Standard-Exportformat
+          </div>
+          <div
+            className="grid grid-cols-4 gap-1.5 rounded-2xl p-1"
+            style={{ backgroundColor: 'var(--bg-elevated)' }}
+          >
+            {(['mp3', 'wav', 'mp4', 'm4a'] as ExportFormat[]).map((fmt) => {
+              const active = defaultExportFormat === fmt;
+              return (
+                <button
+                  key={fmt}
+                  type="button"
+                  onClick={() => onChangeDefaultExportFormat(fmt)}
+                  className="rounded-xl py-2 text-xs font-semibold uppercase transition-all"
+                  style={{
+                    backgroundColor: active ? 'var(--bg-card)' : 'transparent',
+                    color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
+                  }}
+                >
+                  {fmt}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         {/* Appearance */}
         <div className="mb-5">
           <div
@@ -308,6 +514,25 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
               <Sun size={15} /> Light Mode
             </button>
           </div>
+        </div>
+
+        {/* iPhone Mic Permission Tip */}
+        <div
+          className="mb-3 flex items-start gap-2.5 rounded-2xl border p-3 text-xs"
+          style={{
+            backgroundColor: 'var(--bg-elevated)',
+            borderColor: 'var(--border-subtle)',
+            color: 'var(--text-secondary)',
+          }}
+        >
+          <Mic
+            size={16}
+            className="mt-0.5 shrink-0"
+            style={{ color: 'var(--accent-red)' }}
+          />
+          <span>
+            <strong>iPhone-Tipp (kein „Erlauben“-Popup mehr):</strong> Öffne VoiceCut in Safari, tippe links in der Adressleiste auf <strong>aA / Website-Einstellungen</strong> → <strong>Mikrofon</strong> → <strong>Erlauben</strong> (oder iPhone-Einstellungen → Apps → Safari → Mikrofon → Erlauben).
+          </span>
         </div>
 
         {/* Privacy note */}

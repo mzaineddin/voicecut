@@ -38,6 +38,7 @@ interface ExportSheetProps {
   totalDuration: number;
   bufferCache: Map<string, AudioBuffer>;
   capabilities: BrowserCapabilities;
+  defaultFormat?: ExportFormat;
   onRenameProject: (newName: string) => void;
   onClose: () => void;
 }
@@ -49,11 +50,17 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
   totalDuration,
   bufferCache,
   capabilities,
+  defaultFormat = 'mp3',
   onRenameProject,
   onClose,
 }) => {
-  // MP3 as convenient default (includes active voice sound + music mix!)
-  const [format, setFormat] = useState<ExportFormat>('mp3');
+  const initialFormat: ExportFormat =
+    defaultFormat === 'mp4' && !capabilities.supportsMP4VideoExport
+      ? 'mp3'
+      : defaultFormat === 'm4a' && !capabilities.supportsM4AExport
+        ? 'mp3'
+        : defaultFormat;
+  const [format, setFormat] = useState<ExportFormat>(initialFormat);
   const [exportTitle, setExportTitle] = useState(project.name);
   const [isExporting, setIsExporting] = useState(false);
   const [isPreviewLoading, setIsPreviewLoading] = useState(false);

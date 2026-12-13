@@ -1,6 +1,13 @@
 export type ThemeMode = 'dark' | 'light';
 
-export type VoicePreset = 'original' | 'studio' | 'deep' | 'soft' | 'bright';
+export type VoicePreset =
+  | 'original'
+  | 'studio'
+  | 'deep'
+  | 'ultrabass'
+  | 'cinematic'
+  | 'soft'
+  | 'bright';
 
 export const VOICE_PRESET_INFO: Record<
   VoicePreset,
@@ -19,7 +26,17 @@ export const VOICE_PRESET_INFO: Record<
   deep: {
     label: 'Tiefer & Kino',
     shortLabel: 'Tiefer & Kino',
-    description: 'Echte tiefe Brustwärme per Sub-Bass-Exciter – natürlich, 0 % künstlich.',
+    description: 'Satt, warm & tief – perfekte Erzählerstimme ohne Roboter-Effekt.',
+  },
+  ultrabass: {
+    label: 'Ultra Bass',
+    shortLabel: 'Ultra Bass',
+    description: 'Krass tiefe CapCut-/Trailer-Stimme mit echtem Sub-Oktav-Bass.',
+  },
+  cinematic: {
+    label: 'Kino Hall',
+    shortLabel: 'Kino Hall',
+    description: 'Tiefe Stimme + epischer Raumhall direkt integriert – ideal für Edits & Hooks.',
   },
   soft: {
     label: 'Weich & Samt',
@@ -61,6 +78,21 @@ export const DEFAULT_AUDIO_SETTINGS: AudioEnhancementSettings = {
   echo: 0,
 };
 
+export interface ClipAudioEffects {
+  /** Per-clip volume multiplier (0.2 .. 2.5, default 1.0) */
+  volume?: number;
+  /** Per-clip echo/reverb override (0 .. 100, undefined = inherit project echo) */
+  echo?: number;
+  /** Per-clip voice preset override (undefined = inherit project voicePreset) */
+  voicePreset?: VoicePreset;
+  /** Per-clip speed/pitch multiplier (0.75 .. 1.35, default 1.0; <1 = slower & deeper) */
+  speed?: number;
+  /** Smooth fade-in duration in seconds (0 .. 1.5, default 0) */
+  fadeIn?: number;
+  /** Smooth fade-out duration in seconds (0 .. 1.5, default 0) */
+  fadeOut?: number;
+}
+
 export interface AudioClip {
   id: string;
   projectId: string;
@@ -79,6 +111,8 @@ export interface AudioClip {
   label?: string;
   /** Optional intentional silent pause in seconds BEFORE this clip on the timeline (CapCut-style gap) */
   gapBefore?: number;
+  /** Optional per-clip CapCut-style audio overrides (volume, echo, preset, speed, fades) */
+  effects?: ClipAudioEffects;
 }
 
 export interface BackgroundMusic {
@@ -132,12 +166,31 @@ export interface BrowserCapabilities {
   isSafari: boolean;
 }
 
+export function getClipSpeed(clip: Pick<AudioClip, 'effects'>): number {
+  const s = clip.effects?.speed ?? 1.0;
+  return Number.isFinite(s) ? Math.max(0.75, Math.min(1.35, s)) : 1.0;
+}
+
+export function hasCustomClipEffects(clip: Pick<AudioClip, 'effects'>): boolean {
+  const fx = clip.effects;
+  if (!fx) return false;
+  return (
+    (fx.volume !== undefined && Math.abs(fx.volume - 1) >= 0.02) ||
+    fx.echo !== undefined ||
+    fx.voicePreset !== undefined ||
+    (fx.speed !== undefined && Math.abs(fx.speed - 1) >= 0.02) ||
+    (fx.fadeIn !== undefined && fx.fadeIn >= 0.05) ||
+    (fx.fadeOut !== undefined && fx.fadeOut >= 0.05)
+  );
+}
+
 export function getClipEffectiveDuration(
-  clip: Pick<AudioClip, 'duration' | 'trimStart' | 'trimEnd'>,
+  clip: Pick<AudioClip, 'duration' | 'trimStart' | 'trimEnd' | 'effects'>,
 ): number {
   const start = Math.max(0, Math.min(clip.trimStart, clip.duration));
   const end = Math.max(start, Math.min(clip.trimEnd, clip.duration));
-  return Math.max(0, end - start);
+  const rawDur = Math.max(0, end - start);
+  return rawDur / getClipSpeed(clip);
 }
 
 export function getClipGapBefore(clip: Pick<AudioClip, 'gapBefore'>): number {
@@ -146,13 +199,21 @@ export function getClipGapBefore(clip: Pick<AudioClip, 'gapBefore'>): number {
 }
 
 export function getClipTimelineSpan(
-  clip: Pick<AudioClip, 'duration' | 'trimStart' | 'trimEnd' | 'gapBefore'>,
+  clip: Pick<AudioClip, 'duration' | 'trimStart' | 'trimEnd' | 'gapBefore' | 'effects'>,
 ): number {
   return getClipGapBefore(clip) + getClipEffectiveDuration(clip);
 }
 
 export function normalizeVoicePreset(raw: unknown): VoicePreset {
-  if (raw === 'studio' || raw === 'deep' || raw === 'soft' || raw === 'bright' || raw === 'original') {
+  if (
+    raw === 'studio' ||
+    raw === 'deep' ||
+    raw === 'ultrabass' ||
+    raw === 'cinematic' ||
+    raw === 'soft' ||
+    raw === 'bright' ||
+    raw === 'original'
+  ) {
     return raw;
   }
   // Backward compatibility for older saved projects

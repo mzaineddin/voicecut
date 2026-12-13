@@ -16,7 +16,15 @@ interface QuickSoundBarProps {
   ) => void;
 }
 
-const PRESET_ORDER: VoicePreset[] = ['original', 'studio', 'deep', 'soft', 'bright'];
+const PRESET_ORDER: VoicePreset[] = [
+  'original',
+  'studio',
+  'deep',
+  'ultrabass',
+  'cinematic',
+  'soft',
+  'bright',
+];
 
 export const QuickSoundBar: React.FC<QuickSoundBarProps> = ({
   settings,
