@@ -30,7 +30,12 @@ export async function cleanSpeech(segments: Float32Array[], rate: number) {
       state.destroy();
     }
     const wet = resampleLinear(clean, 48000, rate);
-    // Retain a little of the source to soften gating on breaths and consonants.
-    return raw.map((sample, i) => 0.18 * sample + 0.82 * (wet[i] ?? sample));
+    // Fast pre-allocated loop: retain a little dry air (18%) to preserve natural consonant snap & breaths.
+    const out = new Float32Array(raw.length);
+    for (let i = 0; i < raw.length; i++) {
+      const w = i < wet.length ? wet[i] : raw[i];
+      out[i] = 0.18 * raw[i] + 0.82 * w;
+    }
+    return out;
   });
 }

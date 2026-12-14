@@ -8,24 +8,15 @@ Satz für Satz einsprechen, Fehler mit einem Tipp rückgängig machen, direkt we
 
 ## Funktionen im Überblick
 
-- **KI-Filter** entfernt mit [RNNoise](https://github.com/xiph/rnnoise) Hintergrundgeräusche aus der Sprachspur. Er läuft lokal bei Wiedergabe und Export und ersetzt bei Aktivierung den klassischen Rauschfilter. Nach vollständigem Laden ist das Modell offline verfügbar.
-- **Satz-für-Satz-Aufnahme (TikTok-Prinzip):** Aufnahme mit einem Klick starten & stoppen. Jeder Satz wird als eigener Clip gespeichert und sofort nahtlos hinter dem vorherigen angeordnet – **ohne künstliche Pausen**.
-- **Rückgängig und Wiederholen** mit den Pfeilen neben der Aufnahmetaste oder **Strg+Z** und **Strg+Y** (auch **Strg+Umschalt+Z**, am Mac **⌘Z** und **⌘⇧Z**). Pro Projekt bleiben bis zu 50 Audiobearbeitungen lokal gespeichert, auch nach Neuladen. Das gilt auch für „Alle Audios löschen“. Beim Löschen des gesamten Projekts wird sein Verlauf entfernt. Neue Änderungen verwerfen die Wiederholen-Liste.
-- **Echo pro Abschnitt** durch Antippen des Clips und **FX · Echo**. Wähle **Projekt** für den gemeinsamen Wert, **Aus** für ein trockenes Signal oder stelle den Regler auf 0–100 %. Der restliche Klang des Clips bleibt erhalten.
-- **Stille weg** kürzt lange Pausen beim Anhören und Export. Die Abspielmarke überspringt entfernte Stellen. Die Originaldaten und manuell gesetzten Pausen bleiben erhalten.
-- **Horizontale Audio-Timeline mit Live-Wellenform:** Während der Aufnahme wächst dein aktiver Abschnitt live mit Echtzeit-Wellenform mit.
-- **Clip-Bearbeitung:** Tippe auf einen beliebigen Abschnitt zum **Anhören**, **Kürzen (Trimmen)**, **Ersetzen** (direkt an dieser Stelle neu einsprechen), **Umordnen (Links/Rechts)** oder **Löschen**.
-- **Nahtlose Gesamtwiedergabe:** Alle Abschnitte werden über die Web Audio API sample-genau ohne Lücken hintereinander abgespielt.
-- **Clientseitiger Export & iOS-Teilen-Menü:**
-  - **WAV** (16-Bit PCM, verlustfrei – funktioniert in jedem Browser und auf jedem iPhone).
-  - **MP3** (192 kbps, vollständig lokal im Browser kodiert).
-  - **M4A (AAC)** (wird dynamisch angeboten, sofern der Browser WebCodecs `AudioEncoder` mit `mp4a.40.2` unterstützt).
-  - Direktes Teilen über das native iOS-Teilen-Menü (*In Dateien sichern*, AirDrop, CapCut, Instagram usw.) sowie Download-Fallback.
-- **Integrierter Teleprompter (optional & ausblendbar):** Eigene Sprechertexte einfügen, Schriftgröße anpassen, manuelles & automatisches Scrollen während der Aufnahme, geschätzte Sprechdauer anhand der Wortanzahl und Zielzeit-Vergleich (15s / 20s / 30s / 45s / 60s oder frei wählbar).
-- **Projektverwaltung & Auto-Save (IndexedDB):** Alle Clips und Projekte werden nach jedem Schritt automatisch lokal im Browser gespeichert. Nach versehentlichem Schließen wird das letzte Projekt sofort wiederhergestellt. Projekte können erstellt, umbenannt, dupliziert und gelöscht werden.
-- **Optionale Audioverbesserung (standardmäßig deaktiviert):** Rauschunterdrückung, Lautstärkenormalisierung, automatisches Entfernen unnötiger Stille und Mikrofon-Pegelanzeige – alles 100 % lokal.
-- **Dark Mode & Light Mode:** Standardmäßig dunkles Design, jederzeit umschaltbar.
-- **100 % Privat & Offline-fähig:** Kein Backend, keine Registrierung, keine Werbung, keine Übertragung von Audiodaten an Server.
+- **Sofortige Satz-für-Satz-Aufnahme (CapCut-/TikTok-Prinzip):** Warmes 256-kbps-Mikrofon ohne Telefon-/Anruf-Modus auf iOS, 60/120-FPS-Retina-Wellenform (auch für 20+-Minuten-Aufnahmen) und Pausen-Lücken einfach durch Rechts-Wischen auf der Timeline.
+- **Lokaler KI-Rauschfilter ([RNNoise](https://github.com/xiph/rnnoise)) + 3-Stufen-Bewegungsfilter:** Entfernt Zimmerrauschen, Lüfter und Griffgeräusche direkt im Web-Worker auf dem Gerät – nach dem ersten Laden auch komplett offline.
+- **7 natürliche Studio-Stimmen + SoundTouch-Engine:** `Original`, `Studio Pro`, `Tiefer & Kino`, `Ultra Bass` (echter Sub-Oktav-Bass), `Kino Hall`, `Weich & Samt` & `Klar & Hell` sowie Regler für **Tiefe/Bass**, **Weich ↔ Klar**, **Echo/Raum (0–100 %)**, **Tonhöhe (−6 bis +6 Halbtöne)** und **Lautstärke**.
+- **CapCut-Editing pro einzelnem Clip:** Clips direkt an der weißen Linie **Teilen**, **Kopieren**, mit dem **3D-Präzisions-Zahnrad (0,01 s)** fein kürzen oder pro Clip eigenes **Echo** (mit weichem Nachhall-Übergang), **Stimm-Preset**, **Lautstärke (20–250 %)**, **tonhöhen-stabiles Tempo (0,75×–1,35×)** und **Fade In/Out** einstellen.
+- **2-Spur-Mixer (Stimme + Hintergrundmusik):** Musik importieren, Lautstärke, Startpunkt, Auto-Ducking während des Sprechens und 1,5-s-Fade-Out am Ende.
+- **50-Schritte-Rückgängig & Wiederholen:** Touch-Pfeile (`↶` / `↷`) sowie `Strg+Z` / `Strg+Y` (`⌘Z` / `⌘⇧Z`), dauerhaft pro Projekt in IndexedDB gespeichert.
+- **Mehrsprachiger Teleprompter (Deutsch & Arabisch RTL):** Volle Rechts-nach-Links-Unterstützung (`SF Arabic`), Auto-Scroll, Zielzeit-Anzeige sowie **automatischer Titel** aus den ersten Wörtern (plus optionales AR/DE-Sprachdiktat beim Export).
+- **Clientseitiger Export (MP3 256 kbps, WAV 16-Bit, 9:16 MP4-Video mit schwarzem Bild, M4A AAC)** inkl. **−14 LUFS Broadcast-Normalisierung**, Mix-Vorschau und nativem iOS-Teilen-Menü (*In Dateien sichern*, CapCut, AirDrop).
+- **Sauberer App-Start & 100 % Privat:** Startet beim frischen Öffnen mit einer neuen leeren Aufnahme (alle bisherigen Projekte bleiben unter `< VoiceCut` gespeichert). Kein Backend, kein Account, keine Werbung, null Cloud-Upload.
 
 ---
 

@@ -146,6 +146,7 @@ export const TrimWheel: React.FC<TrimWheelProps> = ({
         <div
           role="slider"
           tabIndex={0}
+          data-drag-coalesce="true"
           data-testid={testId}
           aria-label={ariaLabel}
           aria-valuemin={min}

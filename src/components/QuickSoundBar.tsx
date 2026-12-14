@@ -139,12 +139,24 @@ export const QuickSoundBar: React.FC<QuickSoundBarProps> = ({
           <span>{echoLevel >= 4 ? `Echo ${echoLevel}%` : 'Echo'}</span>
         </button>
 
-        <button type="button" disabled={disabled} data-testid="quick-toggle-ai"
+        <button
+          type="button"
+          disabled={disabled}
+          data-testid="quick-toggle-ai"
           aria-pressed={settings.aiNoiseReduction}
           onClick={() => onToggleSetting('aiNoiseReduction')}
-          title="Hintergrundgeräusche aus Sprache filtern"
-          className="flex h-8 shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 text-xs font-medium text-[var(--text-secondary)] aria-pressed:bg-[var(--clip-teal)] aria-pressed:text-white disabled:opacity-40">
-          <Sparkles size={12} /> KI-Filter
+          title="KI-Rauschunterdrückung (RNNoise) für Sprache"
+          className="flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-all active:scale-95 disabled:opacity-40"
+          style={{
+            backgroundColor: settings.aiNoiseReduction ? 'var(--clip-teal)' : 'var(--bg-card)',
+            borderColor: settings.aiNoiseReduction
+              ? 'var(--clip-teal-border)'
+              : 'var(--border-subtle)',
+            color: settings.aiNoiseReduction ? '#ffffff' : 'var(--text-secondary)',
+          }}
+        >
+          <Sparkles size={12} />
+          <span>KI-Filter</span>
         </button>
 
         {/* Ambient Noise Filter Toggle */}

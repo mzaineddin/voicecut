@@ -660,15 +660,22 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
                   {clipLayouts.map(({ clip, index, widthPx, duration, gapSec, gapPx }) => (
                     <React.Fragment key={clip.id}>
                       {gapPx > 1 && (
-                        <div
+                        <button
+                          type="button"
                           data-testid={`timeline-gap-${index}`}
-                          className="relative flex h-[54px] shrink-0 items-center justify-center rounded-xl border border-dashed"
+                          onClick={() => {
+                            if (!isRecording) onSelectClip(clip.id);
+                          }}
+                          className="relative flex h-[54px] shrink-0 items-center justify-center rounded-xl border border-dashed transition-colors"
                           style={{
                             width: `${gapPx}px`,
-                            borderColor: 'var(--border-strong)',
+                            borderColor:
+                              clip.id === selectedClipId
+                                ? 'var(--accent-red)'
+                                : 'var(--border-strong)',
                             backgroundColor: 'rgba(255, 255, 255, 0.025)',
                           }}
-                          title={`Stille Pause: ${gapSec.toFixed(1)}s`}
+                          title={`Stille Pause: ${gapSec.toFixed(1)}s (antippen zum Anpassen)`}
                         >
                           {gapPx >= 34 && (
                             <span
@@ -678,7 +685,7 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
                               +{gapSec.toFixed(1).replace('.', ',')}s
                             </span>
                           )}
-                        </div>
+                        </button>
                       )}
                       <ClipBlock
                         clip={clip}

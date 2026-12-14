@@ -456,7 +456,13 @@ async function main() {
       Math.abs(Number(await trimWheel.getAttribute('aria-valuenow')) - afterTrim) < 0.02,
       'Trim start after undo reset',
     );
-    console.log('  ✓ Verlauf nach Neuladen und Projektwechsel, Musik, Schnitt und Pause');
+    // One more Ctrl+Z MUST undo the entire 6-step TrimWheel turn in 1 single history step!
+    await shortcut('Control+z');
+    assert(
+      Math.abs(Number(await trimWheel.getAttribute('aria-valuenow')) - beforeTrim) < 0.02,
+      'Multi-step TrimWheel drag must coalesce into 1 single Undo step',
+    );
+    console.log('  ✓ Verlauf nach Neuladen, 1-Schritt-Zahnrad-Undo, Projektwechsel, Musik, Schnitt & Pause OK');
 
     assert(bodyAfterClear.includes('Lieblingsprodukt'), 'Teleprompter script must stay intact after Clear All');
     console.log('  ✓ Roter Papierkorb (Alle Audios löschen, Sprechertext bleibt erhalten) OK');

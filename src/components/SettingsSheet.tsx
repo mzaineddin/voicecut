@@ -262,6 +262,27 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
 
             <div className="flex items-center gap-2.5">
               <span className="w-20 shrink-0 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                Weich ↔ Klar
+              </span>
+              <input
+                type="range"
+                min={-100}
+                max={100}
+                step={5}
+                value={project.audioSettings.clarity ?? 0}
+                onChange={(e) => patchAudioSettings({ clarity: Number(e.target.value) })}
+                className="flex-1 accent-[#f0324b]"
+              />
+              <span className="w-10 text-right tabular-nums text-[11px]">
+                {(project.audioSettings.clarity ?? 0) > 0
+                  ? `+${project.audioSettings.clarity}`
+                  : (project.audioSettings.clarity ?? 0)}
+                %
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2.5">
+              <span className="w-20 shrink-0 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
                 Echo / Raum
               </span>
               <input

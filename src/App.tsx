@@ -250,7 +250,11 @@ export default function App() {
 
   useEffect(() => {
     const start = (e: PointerEvent) => {
-      drag.current = e.target instanceof HTMLInputElement && e.target.type === 'range' ? 'start' : 'idle';
+      const targetEl = e.target instanceof Element ? e.target : null;
+      const isSliderDrag =
+        (e.target instanceof HTMLInputElement && e.target.type === 'range') ||
+        Boolean(targetEl?.closest('[data-drag-coalesce="true"]'));
+      drag.current = isSliderDrag ? 'start' : 'idle';
     };
     const finish = () => {
       if (drag.current === 'editing') void flush();
@@ -1102,6 +1106,7 @@ export default function App() {
   const openProjectById = useCallback(async (projectId: string) => {
     playerRef.current?.stop();
     recorderRef.current?.releaseStream();
+    await flush();
     const target = await getProject(projectId);
     if (!target) return;
     const [loadedClips, loadedMusic] = await Promise.all([
@@ -1119,16 +1124,17 @@ export default function App() {
     livePlayheadRef.current = total;
     setPlayheadTime(total);
     setView('recorder');
-  }, [publish]);
+  }, [flush, publish]);
 
   const handleCreateProject = useCallback(async () => {
+    await flush();
     const count = projects.length + 1;
     const fresh = createDefaultProject(`Voiceover ${count}`);
     await saveProject(fresh);
     await refreshProjectList();
     await openProjectById(fresh.id);
     showToast('Neues Voiceover erstellt');
-  }, [projects.length, refreshProjectList, openProjectById, showToast]);
+  }, [flush, projects.length, refreshProjectList, openProjectById, showToast]);
 
   const handleRenameProject = useCallback(
     async (projectId: string, newName: string) => {
