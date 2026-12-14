@@ -20,7 +20,8 @@ import {
   type ExportFormat,
   type Project,
 } from '../types';
-import { mergeClipsToPCM, type PCMData } from '../audio/processor';
+import { mergeClipsToPCM } from '../audio/render';
+import type { PCMData } from '../audio/processor';
 import {
   downloadAudioFile,
   encodeWavBlob,

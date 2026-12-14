@@ -9,7 +9,9 @@ Satz für Satz einsprechen, Fehler mit einem Tipp rückgängig machen, direkt we
 ## Funktionen im Überblick
 
 - **Satz-für-Satz-Aufnahme (TikTok-Prinzip):** Aufnahme mit einem Klick starten & stoppen. Jeder Satz wird als eigener Clip gespeichert und sofort nahtlos hinter dem vorherigen angeordnet – **ohne künstliche Pausen**.
-- **1-Klick-Rückgängig:** Fehler gemacht? Ein Tipp auf **Rückgängig** löscht nur den letzten Clip, sodass du sofort neu ansetzen kannst.
+- **Rückgängig und Wiederholen** mit den Pfeilen neben der Aufnahmetaste oder **Strg+Z** und **Strg+Y** (auch **Strg+Umschalt+Z**, am Mac **⌘Z** und **⌘⇧Z**). Pro Projekt bleiben bis zu 50 Audiobearbeitungen lokal gespeichert, auch nach Neuladen. Das gilt auch für „Alle Audios löschen“. Beim Löschen des gesamten Projekts wird sein Verlauf entfernt. Neue Änderungen verwerfen die Wiederholen-Liste.
+- **Echo pro Abschnitt** durch Antippen des Clips und **FX · Echo**. Wähle **Projekt** für den gemeinsamen Wert, **Aus** für ein trockenes Signal oder stelle den Regler auf 0–100 %. Der restliche Klang des Clips bleibt erhalten.
+- **Stille weg** kürzt lange Pausen beim Anhören und Export. Die Abspielmarke überspringt entfernte Stellen. Die Originaldaten und manuell gesetzten Pausen bleiben erhalten.
 - **Horizontale Audio-Timeline mit Live-Wellenform:** Während der Aufnahme wächst dein aktiver Abschnitt live mit Echtzeit-Wellenform mit.
 - **Clip-Bearbeitung:** Tippe auf einen beliebigen Abschnitt zum **Anhören**, **Kürzen (Trimmen)**, **Ersetzen** (direkt an dieser Stelle neu einsprechen), **Umordnen (Links/Rechts)** oder **Löschen**.
 - **Nahtlose Gesamtwiedergabe:** Alle Abschnitte werden über die Web Audio API sample-genau ohne Lücken hintereinander abgespielt.

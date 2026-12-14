@@ -8,6 +8,8 @@ import {
   resampleLinear,
   stitchSegmentsGapless,
   trimSilenceFromSamples,
+  toMixTime,
+  toTimelineTime,
 } from './processor';
 import { applyStudioEcho, applyVoicePreset } from './voiceStudio';
 import { encodeMp3Blob, encodeWavBlob } from './exporter';
@@ -249,6 +251,47 @@ describe('VoiceCut Audio Processor & Exporter', () => {
     const seg2 = makeSine(360, 0.5, sr, 0.3);
     const stitched = stitchSegmentsGapless([seg1, seg2], sr, { trimSilence: true }, [0, 1.5]);
     expect(stitched.duration).toBeCloseTo(2.5, 1);
+  });
+
+  it('honors dry Kino Hall overrides and echoes only the section inheriting project echo', () => {
+    const sr = 16000;
+    const phrase = new Float32Array(sr);
+    phrase.set(makeSine(210, 0.18, sr, 0.24));
+    const pcm = stitchSegmentsGapless([phrase, phrase, phrase], sr,
+      { voicePreset: 'cinematic', echo: 65 }, [], [{ echo: 0 }, undefined, { echo: 0 }]);
+    const tail = (i: number) => pcm.channels[0].subarray(i * sr + sr / 3, i * sr + sr / 2)
+      .reduce((max, v) => Math.max(max, Math.abs(v)), 0);
+    expect(tail(0)).toBeLessThan(0.001);
+    expect(tail(1)).toBeGreaterThan(0.01);
+    expect(tail(2)).toBeLessThan(0.001);
+  });
+
+  it('keeps low sustained vowels and protects the output under extreme bass EQ', () => {
+    const sr = 48000;
+    const vowel = makeSine(115, 0.38, sr, 0.28);
+    const filtered = applyNoiseReduction(vowel, sr);
+    const rms = Math.sqrt(filtered.reduce((sum, v) => sum + v * v, 0) / filtered.length);
+    expect(rms).toBeGreaterThan(0.13);
+    for (const preset of ['deep', 'ultrabass', 'cinematic'] as const) {
+      const out = applyVoicePreset(vowel, sr, preset, { warmth: 100, clarity: 100, echo: 0 });
+      expect(out.reduce((m, v) => Math.max(m, Math.abs(v)), 0)).toBeLessThanOrEqual(0.95);
+    }
+  });
+
+  it('maps playback and seeks across removed pauses with speed and a manual gap', () => {
+    const sr = 16000;
+    const phrase = new Float32Array(3 * sr);
+    phrase.set(makeSine(220, 0.4, sr), sr / 2);
+    phrase.set(makeSine(220, 0.4, sr), sr * 2);
+    const pcm = stitchSegmentsGapless([phrase, phrase], sr, { trimSilence: true },
+      [0, 0.5], [{ speed: 1.25 }, undefined]);
+    const cuts = pcm.cuts!;
+    expect(cuts.length).toBe(6);
+    expect(toMixTime(5.9, cuts)).toBeCloseTo(pcm.duration, 4);
+    expect(toMixTime(2.9, cuts) - toMixTime(2.4, cuts)).toBeCloseTo(0.5, 4);
+    for (const pos of [0.6, 1.8, 2.7, 3.5, 5.1]) {
+      expect(toTimelineTime(toMixTime(pos, cuts), cuts)).toBeCloseTo(pos, 4);
+    }
   });
 
   it('mixes voice with background music including auto-ducking and end fade-out', () => {

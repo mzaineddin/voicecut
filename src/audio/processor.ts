@@ -1,4 +1,4 @@
-import type { AudioClip, AudioEnhancementSettings, BackgroundMusic, ClipAudioEffects } from '../types';
+import type { AudioEnhancementSettings, ClipAudioEffects } from '../types';
 import { getAudioContextConstructor } from './capabilities';
 import { applyVoicePreset, removeAmbientNoise } from './voiceStudio';
 
@@ -7,6 +7,29 @@ export interface PCMData {
   channels: Float32Array[];
   length: number;
   duration: number;
+  cuts?: SilenceCut[];
+}
+
+export interface SilenceCut {
+  start: number;
+  end: number;
+}
+
+export function toMixTime(time: number, cuts: SilenceCut[]): number {
+  let skipped = 0;
+  for (const { start, end } of cuts) {
+    if (time <= start) break;
+    skipped += Math.min(time, end) - start;
+  }
+  return time - skipped;
+}
+
+export function toTimelineTime(time: number, cuts: SilenceCut[]): number {
+  for (const { start, end } of cuts) {
+    if (time < start) break;
+    time += end - start;
+  }
+  return time;
 }
 
 let sharedDecodeCtx: AudioContext | null = null;
@@ -47,7 +70,6 @@ export async function decodeBlobToAudioBuffer(
 ): Promise<AudioBuffer> {
   const ctx = audioContext ?? getSharedAudioContext();
   const arrayBuffer = await blobToArrayBuffer(blob);
-  const bufferCopy = arrayBuffer.slice(0);
 
   return new Promise<AudioBuffer>((resolve, reject) => {
     let settled = false;
@@ -73,7 +95,7 @@ export async function decodeBlobToAudioBuffer(
     };
 
     try {
-      const maybePromise = ctx.decodeAudioData(bufferCopy, finishOk, finishErr);
+      const maybePromise = ctx.decodeAudioData(arrayBuffer, finishOk, finishErr);
       if (maybePromise && typeof maybePromise.then === 'function') {
         maybePromise.then(finishOk).catch(finishErr);
       }
@@ -175,7 +197,7 @@ export function resampleLinear(
 }
 
 /**
- * Adaptive spectral ambient noise reduction + 85 Hz rumble filter
+ * Adaptive spectral ambient noise reduction + 70 Hz rumble filter
  * when "Umgebungsgeräusche filtern" is enabled.
  */
 export function applyNoiseReduction(samples: Float32Array, sampleRate: number): Float32Array {
@@ -192,6 +214,7 @@ export function trimSilenceFromSamples(
   samples: Float32Array,
   sampleRate: number,
   thresholdLinear?: number,
+  onCut?: (start: number, end: number) => void,
 ): Float32Array {
   if (samples.length === 0) return samples;
 
@@ -209,21 +232,14 @@ export function trimSilenceFromSamples(
     frameRms[f] = Math.sqrt(sumSq / (end - start));
   }
 
-  // Compute adaptive threshold relative to this clip's actual speech level & noise floor
   let effectiveThreshold = thresholdLinear ?? 0;
   if (thresholdLinear === undefined) {
-    const sorted = Float32Array.from(frameRms).sort();
-    const noiseFloor = sorted[Math.floor(numFrames * 0.1)] ?? 0;
-    const speechRef = sorted[Math.floor(numFrames * 0.92)] ?? 0;
-    if (speechRef < 0.002) {
-      // Very quiet clip -> keep completely untouched
-      return samples;
-    }
-    // Stay well below quiet speech syllables (-22 dB below speechRef) and above pure room floor
-    effectiveThreshold = Math.max(
-      0.0012,
-      Math.min(0.014, Math.max(noiseFloor * 1.8, speechRef * 0.08)),
-    );
+    const sorted = frameRms.slice().sort();
+    const noiseFloor = sorted[Math.floor(numFrames * 0.1)];
+    const speechRef = Math.max(sorted[Math.floor(numFrames * 0.92)], sorted[numFrames - 1] * 0.12);
+    if (speechRef < 0.001 || noiseFloor > speechRef * 0.32) return samples;
+    effectiveThreshold = Math.min(speechRef * 0.18,
+      Math.max(noiseFloor * 1.65, Math.min(0.008, speechRef * 0.035)));
   }
 
   const rawActive = new Uint8Array(numFrames);
@@ -246,77 +262,28 @@ export function trimSilenceFromSamples(
   // If entire clip is quieter than threshold, keep original so we never wipe quiet speech
   if (firstActive === -1) return samples;
 
-  // Dilate active speech islands with natural lookahead (60ms) + hangover (100ms)
-  // so stop consonants and soft word endings are NEVER cut!
-  const active = new Uint8Array(numFrames);
-  const lookaheadFrames = 6; // 60ms
-  const hangoverFrames = 10; // 100ms
-  for (let f = 0; f < numFrames; f++) {
-    if (rawActive[f]) {
-      const a = Math.max(0, f - lookaheadFrames);
-      const b = Math.min(numFrames - 1, f + hangoverFrames);
-      for (let k = a; k <= b; k++) active[k] = 1;
-    }
-  }
-
-  // Pad outer clip edges cleanly (60ms start, 80ms end)
-  const trimStartFrame = Math.max(0, firstActive - 6);
-  const trimEndFrame = Math.min(numFrames - 1, lastActive + 8);
-
-  // ONLY tighten genuinely long internal dead-air pauses (> 650ms) down to 260ms!
-  // Short natural pauses (<= 650ms) are kept 100% intact.
-  const maxPauseFrames = 65;
-  const keepPauseFrames = 26;
-  const keepSegments: Array<[number, number]> = [];
-
-  let f = trimStartFrame;
-  while (f <= trimEndFrame) {
-    if (active[f]) {
-      const runStart = f;
-      while (f <= trimEndFrame && active[f]) f++;
-      keepSegments.push([
-        runStart * windowSize,
-        Math.min(samples.length, f * windowSize),
-      ]);
-    } else {
-      const runStart = f;
-      while (f <= trimEndFrame && !active[f]) f++;
-      const runLen = f - runStart;
-      if (runLen <= maxPauseFrames) {
-        // Natural pause -> keep completely untouched
-        keepSegments.push([
-          runStart * windowSize,
-          Math.min(samples.length, f * windowSize),
-        ]);
-      } else {
-        // Long dead pause -> keep half of keepPauseFrames at start + half at end
-        const headKeep = Math.floor(keepPauseFrames / 2);
-        const tailKeep = keepPauseFrames - headKeep;
-        keepSegments.push([
-          runStart * windowSize,
-          Math.min(samples.length, (runStart + headKeep) * windowSize),
-        ]);
-        keepSegments.push([
-          (f - tailKeep) * windowSize,
-          Math.min(samples.length, f * windowSize),
-        ]);
-      }
-    }
-  }
-
-  // Merge adjacent segments
+  // Leave 80 ms before speech and 120 ms after it. Shorten only pauses over
+  // 650 ms, keeping the ambience on both sides of each splice.
   const merged: Array<[number, number]> = [];
-  for (const seg of keepSegments) {
-    if (seg[1] <= seg[0]) continue;
-    if (merged.length > 0 && merged[merged.length - 1][1] >= seg[0]) {
-      merged[merged.length - 1][1] = Math.max(merged[merged.length - 1][1], seg[1]);
-    } else {
-      merged.push(seg);
+  let start = Math.max(0, firstActive - 8) * windowSize;
+  let previous = firstActive;
+  for (let f = firstActive + 1; f <= lastActive; f++) {
+    if (!rawActive[f]) continue;
+    if (f - previous - 1 > 65) {
+      merged.push([start, (previous + 1 + 15) * windowSize]);
+      start = (f - 11) * windowSize;
     }
+    previous = f;
   }
-
-  const totalLen = merged.reduce((sum, [a, b]) => sum + (b - a), 0);
-  if (totalLen === 0) return samples;
+  merged.push([start, Math.min(samples.length, (lastActive + 1 + 12) * windowSize)]);
+  const totalLen = merged.reduce((sum, [a, b]) => sum + b - a, 0);
+  if (totalLen === samples.length || totalLen === 0) return samples;
+  let cursor = 0;
+  for (const [a, b] of merged) {
+    if (cursor < a) onCut?.(cursor, a);
+    cursor = b;
+  }
+  if (cursor < samples.length) onCut?.(cursor, samples.length);
 
   const out = new Float32Array(totalLen);
   let offset = 0;
@@ -327,12 +294,12 @@ export function trimSilenceFromSamples(
     const len = end - start;
     out.set(samples.subarray(start, end), offset);
     if (len > fadeSamples * 2) {
-      if (segIdx > 0) {
+      if (start > 0) {
         for (let i = 0; i < fadeSamples; i++) {
           out[offset + i] *= i / fadeSamples;
         }
       }
-      if (segIdx < merged.length - 1) {
+      if (end < samples.length) {
         const tailStart = offset + len - fadeSamples;
         for (let i = 0; i < fadeSamples; i++) {
           out[tailStart + i] *= 1 - i / fadeSamples;
@@ -397,6 +364,8 @@ export function stitchSegmentsGapless(
   gapsBeforeSec?: number[],
   clipEffectsList?: Array<ClipAudioEffects | undefined>,
 ): PCMData {
+  const cuts: SilenceCut[] = [];
+  let timeline = 0;
   const processedEntries: Array<{
     samples: Float32Array;
     gapSamples: number;
@@ -413,15 +382,16 @@ export function stitchSegmentsGapless(
     if (settings?.noiseReduction) {
       seg = applyNoiseReduction(seg, sampleRate);
     }
+    const speed = Math.max(0.75, Math.min(1.35, fx?.speed ?? 1));
+    timeline += gapSec;
+    const sourceDuration = seg.length / (sampleRate * speed);
     if (settings?.trimSilence) {
-      seg = trimSilenceFromSamples(seg, sampleRate);
+      seg = trimSilenceFromSamples(seg, sampleRate, undefined, (start, end) => {
+        cuts.push({ start: timeline + start / (sampleRate * speed), end: timeline + end / (sampleRate * speed) });
+      });
     }
-
-    // Per-clip speed/pitch (e.g. 0.85x slower/deeper or 1.2x faster hook)
-    const speed = fx?.speed !== undefined ? Math.max(0.75, Math.min(1.35, fx.speed)) : 1.0;
-    if (Math.abs(speed - 1.0) >= 0.02 && seg.length > 0) {
-      seg = resampleLinear(seg, sampleRate, Math.round(sampleRate / speed));
-    }
+    timeline += sourceDuration;
+    if (speed !== 1) seg = resampleLinear(seg, sampleRate, sampleRate / speed);
 
     // Per-clip smooth fade-in / fade-out
     const fadeInSamples = fx?.fadeIn && fx.fadeIn >= 0.04 ? Math.min(seg.length, Math.round(fx.fadeIn * sampleRate)) : 0;
@@ -452,161 +422,100 @@ export function stitchSegmentsGapless(
     };
   }
 
-  const hasPerClipAudioFx = processedEntries.some(({ fx }) => {
-    if (!fx) return false;
-    return (
-      (fx.volume !== undefined && Math.abs(fx.volume - 1) >= 0.02) ||
-      fx.echo !== undefined ||
-      fx.voicePreset !== undefined
-    );
-  });
-
   // Tiny 2ms edge fade prevents splice clicks without adding 1ms of pause
   const microFade = Math.min(Math.floor(sampleRate * 0.002), 96);
-  let merged: Float32Array;
-
-  if (!hasPerClipAudioFx) {
-    merged = new Float32Array(totalLength);
-    let offset = 0;
-    for (let idx = 0; idx < processedEntries.length; idx++) {
-      const { samples: seg, gapSamples } = processedEntries[idx];
-      offset += gapSamples;
-      merged.set(seg, offset);
-
-      if (seg.length > microFade * 2) {
-        if (idx > 0 || gapSamples > 0) {
-          for (let i = 0; i < microFade; i++) {
-            merged[offset + i] *= i / microFade;
-          }
-        }
-        if (idx < processedEntries.length - 1) {
-          const tailStart = offset + seg.length - microFade;
-          for (let i = 0; i < microFade; i++) {
-            merged[tailStart + i] *= 1 - i / microFade;
-          }
-        }
-      }
-      offset += seg.length;
+  let globalPeak = 0;
+  for (const { samples } of processedEntries) {
+    for (let i = 0; i < samples.length; i++) {
+      const a = Math.abs(samples[i]);
+      if (a > globalPeak) globalPeak = a;
     }
+  }
+  const preampGain =
+    !settings?.normalizeLoudness && globalPeak > 0.008 && globalPeak < 0.65
+      ? Math.min(5.0, 0.78 / globalPeak)
+      : 1.0;
 
-    // Clean transparent linear preamp lift for quiet raw iPhone recordings
-    if (merged.length > 0 && !settings?.normalizeLoudness) {
-      let peak = 0;
-      for (let i = 0; i < merged.length; i++) {
-        const abs = Math.abs(merged[i]);
-        if (abs > peak) peak = abs;
+  let merged: Float32Array = new Float32Array(totalLength);
+  let offset = 0;
+
+  for (let idx = 0; idx < processedEntries.length; idx++) {
+    const { samples: rawSeg, gapSamples, fx } = processedEntries[idx];
+    offset += gapSamples;
+
+    // Apply transparent preamp lift + micro-fade to clean segment copy
+    const seg: Float32Array = new Float32Array(rawSeg.length);
+    for (let i = 0; i < rawSeg.length; i++) {
+      seg[i] = Math.max(-0.98, Math.min(0.98, rawSeg[i] * preampGain));
+    }
+    if (seg.length > microFade * 2) {
+      if (idx > 0 || gapSamples > 0) {
+        for (let i = 0; i < microFade; i++) seg[i] *= i / microFade;
       }
-      if (peak > 0.008 && peak < 0.65) {
-        const gain = Math.min(5.0, 0.78 / peak);
-        const lifted = new Float32Array(merged.length);
-        for (let i = 0; i < merged.length; i++) {
-          lifted[i] = Math.max(-0.98, Math.min(0.98, merged[i] * gain));
-        }
-        merged = lifted;
+      if (idx < processedEntries.length - 1) {
+        const tailStart = seg.length - microFade;
+        for (let i = 0; i < microFade; i++) seg[tailStart + i] *= 1 - i / microFade;
       }
     }
 
-    const needsVoiceProcessing =
-      (settings?.voicePreset && settings.voicePreset !== 'original') ||
+    const clipPreset = fx?.voicePreset ?? settings?.voicePreset ?? 'original';
+    const clipEcho = fx?.echo ?? settings?.echo ?? (clipPreset === 'cinematic' ? 40 : 0);
+    const clipVol = fx?.volume ?? 1;
+    const hasEchoTail = clipEcho > 0;
+
+    // Pad 0.65s zero tail before Echo DSP so a split clip's echo rings smoothly across the next pause/clip!
+    const tailPad = hasEchoTail ? Math.min(Math.round(sampleRate * 0.65), Math.max(0, totalLength - offset - seg.length)) : 0;
+    let inputForDsp = seg;
+    if (tailPad > 0) {
+      inputForDsp = new Float32Array(seg.length + tailPad);
+      inputForDsp.set(seg, 0);
+    }
+
+    const needsClipDsp =
+      clipPreset !== 'original' ||
       Math.abs(settings?.warmth ?? 0) >= 4 ||
       Math.abs(settings?.clarity ?? 0) >= 4 ||
-      Math.abs((settings?.voiceVolume ?? 1) - 1) >= 0.02 ||
-      (settings?.echo ?? 0) >= 4;
+      Math.abs(clipVol - 1) >= 0.02 ||
+      clipEcho > 0;
 
-    if (needsVoiceProcessing && merged.length > 0) {
-      merged = applyVoicePreset(merged, sampleRate, settings?.voicePreset ?? 'original', {
-        warmth: settings?.warmth ?? 0,
-        clarity: settings?.clarity ?? 0,
-        voiceVolume: settings?.voiceVolume ?? 1,
-        echo: settings?.echo ?? 0,
-      });
+    const processed = needsClipDsp
+      ? applyVoicePreset(inputForDsp, sampleRate, clipPreset, {
+          warmth: settings?.warmth ?? 0,
+          clarity: settings?.clarity ?? 0,
+          voiceVolume: clipVol,
+          echo: clipEcho,
+        })
+      : inputForDsp;
+
+    // Overlap-add into final timeline buffer with soft ceiling protection
+    const writeLen = Math.min(processed.length, totalLength - offset);
+    for (let i = 0; i < writeLen; i++) {
+      let sum = merged[offset + i] + processed[i];
+      const absS = Math.abs(sum);
+      if (absS > 0.88) {
+        sum = Math.sign(sum) * (0.88 + 0.06 * Math.tanh((absS - 0.88) / 0.06));
+      }
+      merged[offset + i] = sum;
     }
-  } else {
-    // Per-Clip CapCut FX Engine: each clip gets its own Voice Preset, Volume & Echo (with smooth overlap-add tail!)
-    let globalPeak = 0;
-    for (const { samples } of processedEntries) {
-      for (let i = 0; i < samples.length; i++) {
-        const a = Math.abs(samples[i]);
-        if (a > globalPeak) globalPeak = a;
-      }
-    }
-    const preampGain =
-      !settings?.normalizeLoudness && globalPeak > 0.008 && globalPeak < 0.65
-        ? Math.min(5.0, 0.78 / globalPeak)
-        : 1.0;
 
-    merged = new Float32Array(totalLength);
-    let offset = 0;
-
-    for (let idx = 0; idx < processedEntries.length; idx++) {
-      const { samples: rawSeg, gapSamples, fx } = processedEntries[idx];
-      offset += gapSamples;
-
-      // Apply transparent preamp lift + micro-fade to clean segment copy
-      let seg = new Float32Array(rawSeg.length);
-      for (let i = 0; i < rawSeg.length; i++) {
-        seg[i] = Math.max(-0.98, Math.min(0.98, rawSeg[i] * preampGain));
-      }
-      if (seg.length > microFade * 2) {
-        if (idx > 0 || gapSamples > 0) {
-          for (let i = 0; i < microFade; i++) seg[i] *= i / microFade;
-        }
-        if (idx < processedEntries.length - 1) {
-          const tailStart = seg.length - microFade;
-          for (let i = 0; i < microFade; i++) seg[tailStart + i] *= 1 - i / microFade;
-        }
-      }
-
-      const clipPreset = fx?.voicePreset ?? settings?.voicePreset ?? 'original';
-      const clipEcho = fx?.echo !== undefined ? fx.echo : (settings?.echo ?? 0);
-      const clipVol = (settings?.voiceVolume ?? 1.0) * (fx?.volume ?? 1.0);
-      const hasEchoTail = clipEcho >= 4 || clipPreset === 'cinematic';
-
-      // Pad 0.65s zero tail before Echo DSP so a split clip's echo rings smoothly across the next pause/clip!
-      const tailPad = hasEchoTail ? Math.min(Math.round(sampleRate * 0.65), Math.max(0, totalLength - offset - seg.length)) : 0;
-      let inputForDsp = seg;
-      if (tailPad > 0) {
-        inputForDsp = new Float32Array(seg.length + tailPad);
-        inputForDsp.set(seg, 0);
-      }
-
-      const needsClipDsp =
-        clipPreset !== 'original' ||
-        Math.abs(settings?.warmth ?? 0) >= 4 ||
-        Math.abs(settings?.clarity ?? 0) >= 4 ||
-        Math.abs(clipVol - 1) >= 0.02 ||
-        clipEcho >= 4;
-
-      const processed = needsClipDsp
-        ? applyVoicePreset(inputForDsp, sampleRate, clipPreset, {
-            warmth: settings?.warmth ?? 0,
-            clarity: settings?.clarity ?? 0,
-            voiceVolume: clipVol,
-            echo: clipEcho,
-          })
-        : inputForDsp;
-
-      // Overlap-add into final timeline buffer with soft ceiling protection
-      const writeLen = Math.min(processed.length, totalLength - offset);
-      for (let i = 0; i < writeLen; i++) {
-        let sum = merged[offset + i] + processed[i];
-        const absS = Math.abs(sum);
-        if (absS > 0.88) {
-          sum = Math.sign(sum) * (0.88 + 0.06 * Math.tanh((absS - 0.88) / 0.06));
-        }
-        merged[offset + i] = sum;
-      }
-
-      offset += seg.length;
-    }
+    offset += seg.length;
   }
 
   if (settings?.normalizeLoudness && merged.length > 0) {
     merged = normalizeLoudness(merged);
   }
 
+  // The master fader must also work with loudness normalization enabled.
+  const volume = settings?.voiceVolume ?? 1;
+  if (volume !== 1) {
+    for (let i = 0; i < merged.length; i++) {
+      const v = merged[i] * volume;
+      merged[i] = Math.abs(v) > 0.88
+        ? Math.sign(v) * (0.88 + 0.06 * Math.tanh((Math.abs(v) - 0.88) / 0.06)) : v;
+    }
+  }
   return {
-    sampleRate,
+    sampleRate, cuts,
     channels: [merged],
     length: merged.length,
     duration: merged.length / sampleRate,
@@ -674,78 +583,9 @@ export function mixVoiceWithMusicSamples(
 
   return {
     sampleRate: sr,
+    cuts: voicePcm.cuts,
     channels: [out],
     length: out.length,
     duration: out.length / sr,
   };
-}
-
-/**
- * Full high-level merge pipeline: decodes all clips (reusing cache if provided),
- * slices trim bounds, resamples to a uniform rate, stitches gaplessly,
- * and optionally mixes in the project's background music track.
- */
-export async function mergeClipsToPCM(
-  clips: AudioClip[],
-  bufferCache?: Map<string, AudioBuffer>,
-  settings?: Partial<AudioEnhancementSettings>,
-  targetSampleRate = 44100,
-  music?: BackgroundMusic | null,
-  decodeCtx?: AudioContext,
-): Promise<PCMData> {
-  if (clips.length === 0) {
-    return {
-      sampleRate: targetSampleRate,
-      channels: [new Float32Array(0)],
-      length: 0,
-      duration: 0,
-    };
-  }
-
-  const segments: Float32Array[] = [];
-  const gapsBeforeSec: number[] = [];
-  const clipEffectsList: Array<ClipAudioEffects | undefined> = [];
-  let chosenRate = targetSampleRate;
-
-  for (let i = 0; i < clips.length; i++) {
-    const clip = clips[i];
-    let audioBuffer = bufferCache?.get(clip.id);
-    if (!audioBuffer) {
-      audioBuffer = await decodeBlobToAudioBuffer(clip.blob, decodeCtx);
-      bufferCache?.set(clip.id, audioBuffer);
-    }
-
-    if (i === 0 && (audioBuffer.sampleRate === 44100 || audioBuffer.sampleRate === 48000)) {
-      chosenRate = audioBuffer.sampleRate;
-    }
-
-    const { samples, sampleRate } = extractTrimmedMono(audioBuffer, clip.trimStart, clip.trimEnd);
-    const aligned = resampleLinear(samples, sampleRate, chosenRate);
-    segments.push(aligned);
-    gapsBeforeSec.push(Math.max(0, clip.gapBefore ?? 0));
-    clipEffectsList.push(clip.effects);
-  }
-
-  let result = stitchSegmentsGapless(segments, chosenRate, settings, gapsBeforeSec, clipEffectsList);
-
-  if (music && music.volume > 0.001 && result.length > 0) {
-    let musicBuf = bufferCache?.get(music.id);
-    if (!musicBuf) {
-      musicBuf = await decodeBlobToAudioBuffer(music.blob, decodeCtx);
-      bufferCache?.set(music.id, musicBuf);
-    }
-    const { samples: musicMono, sampleRate: musicSr } = extractTrimmedMono(
-      musicBuf,
-      0,
-      musicBuf.duration,
-    );
-    result = mixVoiceWithMusicSamples(result, musicMono, musicSr, {
-      volume: music.volume,
-      ducking: music.ducking,
-      fadeOut: music.fadeOut,
-      startOffset: music.startOffset,
-    });
-  }
-
-  return result;
 }

@@ -31,6 +31,8 @@ interface ClipActionBarProps {
   isPlaying: boolean;
   isReplacingArmed: boolean;
   projectEcho: number;
+  projectPreset: VoicePreset;
+  onResetTrim: () => void;
   onPlaySolo: () => void;
   onStopPlay: () => void;
   onToggleReplace: () => void;
@@ -61,6 +63,8 @@ export const ClipActionBar: React.FC<ClipActionBarProps> = ({
   isPlaying,
   isReplacingArmed,
   projectEcho,
+  projectPreset,
+  onResetTrim,
   onPlaySolo,
   onStopPlay,
   onToggleReplace,
@@ -75,6 +79,11 @@ export const ClipActionBar: React.FC<ClipActionBarProps> = ({
 }) => {
   const [openPanel, setOpenPanel] = useState<'none' | 'fx' | 'trim'>('none');
 
+  const panel = React.useRef<HTMLDivElement>(null);
+  React.useEffect(() => {
+    if (openPanel !== 'none') panel.current?.scrollIntoView({ block: 'nearest' });
+  }, [openPanel]);
+
   const effectiveDuration = getClipEffectiveDuration(clip);
   const gapBefore = getClipGapBefore(clip);
   const minLength = Math.min(0.15, clip.duration);
@@ -82,7 +91,7 @@ export const ClipActionBar: React.FC<ClipActionBarProps> = ({
   const fx = clip.effects ?? {};
   const hasFx = hasCustomClipEffects(clip);
   const clipVolumePct = Math.round((fx.volume ?? 1.0) * 100);
-  const clipEchoVal = fx.echo !== undefined ? fx.echo : projectEcho;
+  const clipEchoVal = fx.echo ?? projectEcho;
   const clipSpeed = getClipSpeed(clip);
   const clipFadeIn = fx.fadeIn ?? 0;
   const clipFadeOut = fx.fadeOut ?? 0;
@@ -112,6 +121,7 @@ export const ClipActionBar: React.FC<ClipActionBarProps> = ({
 
   return (
     <div
+      ref={panel}
       data-testid="clip-action-bar"
       className="animate-sheet-up rounded-2xl border p-3"
       style={{
@@ -182,7 +192,7 @@ export const ClipActionBar: React.FC<ClipActionBarProps> = ({
       )}
 
       {/* CapCut-Style Per-Clip Action Row */}
-      <div className="grid grid-cols-6 gap-1.5">
+      <div className="grid grid-cols-3 gap-1.5 min-[430px]:grid-cols-6">
         <button
           type="button"
           onClick={isPlaying ? onStopPlay : onPlaySolo}
@@ -208,7 +218,7 @@ export const ClipActionBar: React.FC<ClipActionBarProps> = ({
           }}
         >
           <Sparkles size={15} />
-          <span>FX</span>
+          <span>FX · Echo</span>
         </button>
 
         <button
@@ -289,6 +299,39 @@ export const ClipActionBar: React.FC<ClipActionBarProps> = ({
             )}
           </div>
 
+          {/* Per-Clip Echo (0%..100%) */}
+          <div className="flex items-center gap-2.5">
+            <span className="w-20 shrink-0 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+              Echo / Hall
+            </span>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              step={1}
+              data-testid="clip-echo-slider"
+              aria-label="Abschnitt-Echo"
+              value={clipEchoVal}
+              onChange={(e) => patchEffects({ echo: Number(e.target.value) })}
+              className="min-w-0 flex-1 accent-[#f0324b]"
+            />
+            <span className="w-11 text-right tabular-nums text-[11px]">
+              {clipEchoVal}%
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1.5 text-[11px]">
+            {([undefined, 0, 25, 50, 80] as const).map(value => (
+              <button key={value ?? 'project'} type="button"
+                data-testid={`clip-echo-${value ?? 'project'}`}
+                aria-pressed={fx.echo === value}
+                onClick={() => patchEffects({ echo: value })}
+                className="h-8 flex-1 whitespace-nowrap rounded-lg bg-[var(--bg-elevated)] px-1.5 aria-pressed:bg-[var(--clip-teal)] aria-pressed:text-white">
+                {value === undefined ? `Projekt ${projectEcho}%` : value === 0 ? 'Aus' : `${value}%`}
+              </button>
+            ))}
+          </div>
+
           {/* Per-Clip Voice Preset Override */}
           <div className="timeline-scroll flex items-center gap-1.5 overflow-x-auto pb-1">
             <button
@@ -303,7 +346,7 @@ export const ClipActionBar: React.FC<ClipActionBarProps> = ({
                 color: 'var(--text-primary)',
               }}
             >
-              Projekt-Klang
+              Projekt · {VOICE_PRESET_INFO[projectPreset].shortLabel}
             </button>
             {CLIP_PRESETS.map((p) => {
               const active = fx.voicePreset === p;
@@ -312,7 +355,10 @@ export const ClipActionBar: React.FC<ClipActionBarProps> = ({
                   key={p}
                   type="button"
                   data-testid={`clip-fx-preset-${p}`}
-                  onClick={() => patchEffects({ voicePreset: p })}
+                  onClick={() => patchEffects({
+                    voicePreset: p,
+                    ...(p === 'cinematic' && fx.echo === undefined && !projectEcho ? { echo: 40 } : {}),
+                  })}
                   className="h-7 shrink-0 rounded-full border px-2.5 text-[11px] font-medium"
                   style={{
                     backgroundColor: active ? 'var(--accent-red)' : 'transparent',
@@ -340,30 +386,9 @@ export const ClipActionBar: React.FC<ClipActionBarProps> = ({
               aria-label="Abschnitt-Lautstärke"
               value={clipVolumePct}
               onChange={(e) => patchEffects({ volume: Number(e.target.value) / 100 })}
-              className="flex-1 accent-[#2c9c90]"
+              className="min-w-0 flex-1 accent-[#2c9c90]"
             />
             <span className="w-11 text-right tabular-nums text-[11px]">{clipVolumePct}%</span>
-          </div>
-
-          {/* Per-Clip Echo (0%..100%) */}
-          <div className="flex items-center gap-2.5">
-            <span className="w-20 shrink-0 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-              Echo / Hall
-            </span>
-            <input
-              type="range"
-              min={0}
-              max={100}
-              step={5}
-              data-testid="clip-echo-slider"
-              aria-label="Abschnitt-Echo"
-              value={clipEchoVal}
-              onChange={(e) => patchEffects({ echo: Number(e.target.value) })}
-              className="flex-1 accent-[#f0324b]"
-            />
-            <span className="w-11 text-right tabular-nums text-[11px]">
-              {fx.echo !== undefined ? `${fx.echo}%` : 'Auto'}
-            </span>
           </div>
 
           {/* Per-Clip Speed / Pitch (0.75x..1.35x) */}
@@ -380,7 +405,7 @@ export const ClipActionBar: React.FC<ClipActionBarProps> = ({
               aria-label="Abschnitt-Tempo"
               value={Math.round(clipSpeed * 100)}
               onChange={(e) => patchEffects({ speed: Number(e.target.value) / 100 })}
-              className="flex-1 accent-[#f0324b]"
+              className="min-w-0 flex-1 accent-[#f0324b]"
             />
             <span className="w-11 text-right tabular-nums text-[11px]">
               {clipSpeed.toFixed(2).replace('.', ',')}×
@@ -440,10 +465,7 @@ export const ClipActionBar: React.FC<ClipActionBarProps> = ({
             {(isTrimmed || gapBefore > 0.05) && (
               <button
                 type="button"
-                onClick={() => {
-                  onUpdateTrim(0, clip.duration);
-                  onUpdateGapBefore(0);
-                }}
+                onClick={onResetTrim}
                 className="flex items-center gap-1 text-[11px] font-medium"
                 style={{ color: 'var(--clip-teal-border)' }}
               >
@@ -464,7 +486,7 @@ export const ClipActionBar: React.FC<ClipActionBarProps> = ({
               aria-label="Anfang kürzen"
               value={clip.trimStart}
               onChange={(e) => handleTrimStartChange(Number(e.target.value))}
-              className="flex-1 accent-[#2c9c90]"
+              className="min-w-0 flex-1 accent-[#2c9c90]"
             />
             <span className="w-12 text-right tabular-nums">{clip.trimStart.toFixed(2)}s</span>
           </div>
@@ -481,7 +503,7 @@ export const ClipActionBar: React.FC<ClipActionBarProps> = ({
               aria-label="Ende kürzen"
               value={clip.trimEnd}
               onChange={(e) => handleTrimEndChange(Number(e.target.value))}
-              className="flex-1 accent-[#2c9c90]"
+              className="min-w-0 flex-1 accent-[#2c9c90]"
             />
             <span className="w-12 text-right tabular-nums">{clip.trimEnd.toFixed(2)}s</span>
           </div>
@@ -502,7 +524,7 @@ export const ClipActionBar: React.FC<ClipActionBarProps> = ({
               aria-label="Stille Pause vor diesem Abschnitt"
               value={gapBefore}
               onChange={(e) => onUpdateGapBefore(Number(e.target.value))}
-              className="flex-1 accent-[#f0324b]"
+              className="min-w-0 flex-1 accent-[#f0324b]"
             />
             <span className="w-12 text-right tabular-nums">{gapBefore.toFixed(1)}s</span>
           </div>

@@ -104,9 +104,9 @@ async function main() {
 
   console.log('Starting Vite preview server...');
   const server = spawn(
-    'npx.cmd',
-    ['vite', 'preview', '--port', String(port), '--host', '127.0.0.1', '--strictPort'],
-    { stdio: 'pipe', shell: true },
+    process.execPath,
+    ['node_modules/vite/bin/vite.js', 'preview', '--port', String(port), '--host', '127.0.0.1', '--strictPort'],
+    { stdio: 'pipe', windowsHide: true },
   );
 
   const consoleErrors = [];
@@ -246,6 +246,43 @@ async function main() {
       null,
       { timeout: 5000 },
     );
+    const countClips = () => page.locator('[data-testid^="timeline-clip-"][aria-pressed]').count();
+    const shortcut = async keys => {
+      await page.keyboard.press(keys);
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve())));
+    };
+    await shortcut('Control+z');
+    assert(await countClips() === 4, 'Undo must merge both sides of the split');
+    await shortcut('Control+y');
+    assert(await countClips() === 5, 'Redo must restore the split');
+    await page.getByTestId('clip-fx-btn').click();
+    await page.getByTestId('clip-fx-preset-cinematic').click();
+    await page.getByTestId('clip-echo-0').click();
+    const echo = page.getByTestId('clip-echo-slider');
+    assert(await echo.inputValue() === '0', 'Explicit echo off');
+    await echo.scrollIntoViewIfNeeded();
+    const box = await echo.boundingBox();
+    await page.mouse.move(box.x + 8, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width * 0.8, box.y + box.height / 2, { steps: 10 });
+    await page.mouse.up();
+    const draggedEcho = await echo.inputValue();
+    assert(Number(draggedEcho) > 60, 'Echo drag had no effect');
+    await shortcut('Control+z');
+    assert(await echo.inputValue() === '0', 'One undo must restore the entire slider gesture');
+    await shortcut('Control+Shift+z');
+    assert(await echo.inputValue() === draggedEcho, 'Redo must restore the echo');
+    await page.getByRole('button', { name: 'Abschnitt löschen' }).click();
+    assert(await countClips() === 4, 'Delete selected clip');
+    await page.getByTestId('undo-btn').click();
+    assert(await countClips() === 5, 'Undo deletion');
+    await page.getByTestId('clip-fx-btn').click();
+    assert(await echo.inputValue() === draggedEcho, 'Undo deletion must restore clip effects');
+    await page.getByTestId('clip-echo-project').click();
+    assert(await page.getByTestId('redo-btn').isDisabled(), 'New edit must discard redo');
+    await page.getByTestId('timeline-clip-0').click();
+    assert(await page.getByTestId('clip-echo-project').getAttribute('aria-pressed') === 'true',
+      'The first half must retain the project setting');
     await page.getByRole('button', { name: 'Auswahl schließen' }).click();
     console.log('  ✓ Clip direkt an weißer Linie geteilt (4 -> 5 Abschnitte)');
 
@@ -355,7 +392,48 @@ async function main() {
       null,
       { timeout: 5000 },
     );
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.getByTestId('undo-btn').click({ timeout: 5000 });
+    assert(await countClips() === 5, 'Undo clear after reload');
+    await page.getByTestId('timeline-music-track').waitFor({ state: 'visible', timeout: 3000 });
+    await page.getByTestId('redo-btn').click();
+    assert(await countClips() === 0, 'Redo clear');
+    await shortcut('Control+z');
+    await shortcut('Control+z');
+    assert(await countClips() === 5, 'Undo preset must not remove a clip');
+    await shortcut('Control+y');
+    await shortcut('Control+y');
+    assert(await countClips() === 0, 'Multi-step redo');
     const bodyAfterClear = await page.locator('body').innerText();
+    await shortcut('Control+z');
+    await page.getByTestId('open-projects-btn').click();
+    await page.getByTestId('new-project-btn').click();
+    await page.getByTestId('record-btn').waitFor();
+    assert(await page.getByTestId('undo-btn').isDisabled(), 'A new project must start without history');
+    assert(await page.getByTestId('redo-btn').isDisabled(), 'Redo cannot cross projects');
+    await page.getByTestId('open-projects-btn').click();
+    await page.getByText('Creator Final Mix', { exact: true }).click();
+    await page.getByTestId('record-btn').waitFor();
+    assert(await countClips() === 5, 'Project switch must restore its own clips');
+    assert(await page.getByTestId('redo-btn').isEnabled(), 'Project switch must preserve redo');
+    await page.getByTestId('play-btn').click();
+    await page.getByTestId('play-btn').getByText('Stopp').waitFor({ timeout: 8000 });
+    await page.getByTestId('play-btn').click();
+    await page.getByTestId('timeline-music-track').click();
+    await page.getByTestId('remove-music-btn').click();
+    await shortcut('Control+z');
+    assert(await page.getByTestId('music-volume-slider').inputValue() === '35', 'Undo restores music settings');
+    await page.getByRole('button', { name: 'Musik-Regler schließen' }).click();
+    await page.getByTestId('timeline-clip-1').click();
+    await page.getByTestId('clip-trim-btn').click();
+    await page.getByTestId('clip-gap-slider').fill('0.8');
+    await page.getByLabel('Anfang kürzen').fill('0.15');
+    await page.getByRole('button', { name: 'Zurücksetzen' }).click();
+    await shortcut('Control+z');
+    assert(await page.getByTestId('clip-gap-slider').inputValue() === '0.8', 'Reset must undo gap and trim together');
+    assert(await page.getByLabel('Anfang kürzen').inputValue() === '0.15', 'Trim start after undo reset');
+    console.log('  ✓ Verlauf nach Neuladen und Projektwechsel, Musik, Schnitt und Pause');
+
     assert(bodyAfterClear.includes('Lieblingsprodukt'), 'Teleprompter script must stay intact after Clear All');
     console.log('  ✓ Roter Papierkorb (Alle Audios löschen, Sprechertext bleibt erhalten) OK');
 

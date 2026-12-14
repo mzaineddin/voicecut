@@ -1,8 +1,10 @@
+import { recordEdit, refineSource, travel, withAudio, type Snapshot } from './history';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronLeft,
   Settings,
-  RotateCcw,
+  Undo2,
+  Redo2,
   Mic,
   Square,
   Play,
@@ -24,31 +26,25 @@ import {
   type AudioEnhancementSettings,
   type BackgroundMusic,
   type BrowserCapabilities,
-  type ClipAudioEffects,
   type ExportFormat,
   type Project,
   type ThemeMode,
   type VoicePreset,
 } from './types';
 import {
-  clearAllProjectAudio,
+  loadHistory,
+  saveEdit,
+  type EditorData,
   createDefaultProject,
   deleteProject,
-  deleteProjectMusic,
   duplicateProject,
   ensureInitialProject,
   getProject,
   getProjectClips,
   getProjectMusic,
   listProjects,
-  removeClipAndUpdateProject,
   renameProject,
-  replaceClipAndUpdateProject,
-  saveClip,
-  saveClipAndUpdateProject,
-  saveMultipleClipsAndProject,
   saveProject,
-  saveProjectMusic,
   setLastProjectId,
 } from './storage/db';
 import { detectBrowserCapabilities } from './audio/capabilities';
@@ -91,15 +87,17 @@ export default function App() {
   const [isLoading, setIsLoading] = useState(true);
 
   const [projects, setProjects] = useState<Project[]>([]);
-  const [project, setProject] = useState<Project | null>(null);
-  const [clips, setClips] = useState<AudioClip[]>([]);
-  const [music, setMusic] = useState<BackgroundMusic | null>(null);
+  const [editor, setEditor] = useState<EditorData | null>(null);
+  const project = editor?.project;
+  const clips = editor?.clips ?? [];
+  const music = editor?.music ?? null;
 
   const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
   const [musicSelected, setMusicSelected] = useState(false);
   const [replacingClipId, setReplacingClipId] = useState<string | null>(null);
 
   const [isRecording, setIsRecording] = useState(false);
+  const [recordBusy, setRecordBusy] = useState(false);
   const [isStartingRecord, setIsStartingRecord] = useState(false);
   const [pendingGapBefore, setPendingGapBefore] = useState(0);
   const [isProcessingClip, setIsProcessingClip] = useState(false);
@@ -114,11 +112,6 @@ export default function App() {
 
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
-  const [lastRemovedClip, setLastRemovedClip] = useState<{
-    clip: AudioClip;
-    index: number;
-  } | null>(null);
-
   const [capabilities, setCapabilities] = useState<BrowserCapabilities>({
     hasMediaDevices: true,
     hasMediaRecorder: true,
@@ -159,22 +152,15 @@ export default function App() {
   const livePlayheadRef = useRef(0);
   const pendingGapBeforeRef = useRef(0);
 
-  projectRef.current = project;
-  clipsRef.current = clips;
-  musicRef.current = music;
   replacingClipIdRef.current = replacingClipId;
 
-  const showToast = useCallback((msg: string, durationMs = 2600, keepUndoRestore = false) => {
+  const showToast = useCallback((msg: string, durationMs = 2600) => {
     setToast(msg);
-    if (!keepUndoRestore) {
-      setLastRemovedClip(null);
-    }
     if (toastTimerRef.current !== null) {
       window.clearTimeout(toastTimerRef.current);
     }
     toastTimerRef.current = window.setTimeout(() => {
       setToast(null);
-      setLastRemovedClip(null);
       toastTimerRef.current = null;
     }, durationMs);
   }, []);
@@ -209,7 +195,155 @@ export default function App() {
     () => clips.reduce((sum, clip) => sum + getClipTimelineSpan(clip), 0),
     [clips],
   );
-  savedTotalDurationRef.current = savedTotalDuration;
+
+
+  const current = useRef<EditorData | null>(null);
+  const persisted = useRef<EditorData | null>(null);
+  const writes = useRef(Promise.resolve());
+  const selection = useRef({ selectedClipId, musicSelected });
+  selection.current = { selectedClipId, musicSelected };
+  const drag = useRef<'idle' | 'start' | 'editing'>('idle');
+
+  const flush = useCallback(() => {
+    if (projectSaveTimerRef.current !== null) window.clearTimeout(projectSaveTimerRef.current);
+    projectSaveTimerRef.current = null;
+    const next = current.current;
+    if (!next) return writes.current;
+    writes.current = writes.current.catch(() => {}).then(async () => {
+      const previous = persisted.current;
+      if (!previous || previous === next || previous.project.id !== next.project.id) return;
+      await saveEdit(previous, next);
+      persisted.current = next;
+    });
+    writes.current.catch(() => setErrorBanner(
+      'Speichern fehlgeschlagen. Bitte Speicherplatz prüfen und das Audio vor dem Schließen exportieren.',
+    ));
+    return writes.current;
+  }, []);
+
+  const publish = useCallback((data: EditorData, mode: 'load' | 'edit' | 'defer') => {
+    current.current = data;
+    projectRef.current = data.project;
+    clipsRef.current = data.clips;
+    musicRef.current = data.music;
+    savedTotalDurationRef.current = data.project.totalDuration;
+    setEditor(data);
+    if (mode === 'load') {
+      persisted.current = data;
+      drag.current = 'idle';
+    } else if (mode === 'defer') {
+      if (projectSaveTimerRef.current !== null) window.clearTimeout(projectSaveTimerRef.current);
+      projectSaveTimerRef.current = window.setTimeout(() => void flush(), 180);
+    } else {
+      void flush();
+    }
+  }, [flush]);
+
+  useEffect(() => {
+    const start = (e: PointerEvent) => {
+      drag.current = e.target instanceof HTMLInputElement && e.target.type === 'range' ? 'start' : 'idle';
+    };
+    const finish = () => {
+      if (drag.current === 'editing') void flush();
+      drag.current = 'idle';
+    };
+    const savePending = () => {
+      if (projectSaveTimerRef.current !== null) void flush();
+    };
+    window.addEventListener('pointerdown', start, true);
+    window.addEventListener('pointerup', finish);
+    window.addEventListener('pointercancel', finish);
+    window.addEventListener('pagehide', savePending);
+    document.addEventListener('visibilitychange', savePending);
+    return () => {
+      window.removeEventListener('pointerdown', start, true);
+      window.removeEventListener('pointerup', finish);
+      window.removeEventListener('pointercancel', finish);
+      window.removeEventListener('pagehide', savePending);
+      document.removeEventListener('visibilitychange', savePending);
+      savePending();
+    };
+  }, [flush]);
+
+  const snapshot = useCallback((data: EditorData): Snapshot => ({
+    ...selection.current, clips: data.clips, music: data.music,
+    audioSettings: data.project.audioSettings, position: livePlayheadRef.current,
+  }), []);
+
+  const seek = useCallback((time: number) => {
+    livePlayheadRef.current = time;
+    setPlayheadTime(time);
+  }, []);
+
+  const stopPlayback = useCallback(() => {
+    if (liveReplayTimerRef.current !== null) window.clearTimeout(liveReplayTimerRef.current);
+    playerRef.current?.stop();
+  }, []);
+
+  const edit = useCallback((patch: Partial<Pick<Snapshot, 'clips' | 'music' | 'audioSettings'>>,
+    options: { end?: boolean; preview?: boolean } = {}) => {
+    const data = current.current;
+    if (!data) return;
+    const before = snapshot(data);
+    const history = drag.current === 'editing' ? data.history : recordEdit(data.history, before);
+    if (drag.current === 'start') drag.current = 'editing';
+    const next = withAudio(data, { ...before, ...patch }, history);
+    const refreshPlayback = options.preview && playerRef.current?.isPlaying;
+    if (refreshPlayback) {
+      if (liveReplayTimerRef.current !== null) window.clearTimeout(liveReplayTimerRef.current);
+      liveReplayTimerRef.current = window.setTimeout(() => {
+        const player = playerRef.current;
+        const latest = current.current;
+        if (!player?.isPlaying || !latest || latest.project.id !== data.project.id) return;
+        void player.playTimeline(latest.clips, livePlayheadRef.current,
+          latest.project.audioSettings, latest.music).catch(() => setErrorBanner('Wiedergabe fehlgeschlagen.'));
+      }, 160);
+    } else {
+      stopPlayback();
+    }
+    publish(next, drag.current === 'editing' ? 'defer' : 'edit');
+    if (patch.clips) {
+      const total = next.project.totalDuration;
+      seek(options.end ? total : Math.min(before.position, total));
+    }
+  }, [publish, seek, snapshot, stopPlayback]);
+
+  const historyBlocked = recordBusy || isRecording || isStartingRecord || isProcessingClip || isLoading ||
+    view !== 'recorder' || showClearAllConfirm || showExport;
+  const handleHistory = useCallback((redo: boolean) => {
+    const data = current.current;
+    if (!data || historyBlocked || recordMutexRef.current || recorderRef.current?.isRecording) return;
+    const step = travel(data.history, snapshot(data), redo);
+    if (!step) return;
+    stopPlayback();
+    drag.current = 'idle';
+    const { target, history } = step;
+    const next = withAudio(data, {
+      ...target,
+      audioSettings: { ...target.audioSettings, showMicLevel: data.project.audioSettings.showMicLevel },
+    }, history);
+    publish(next, 'edit');
+    setReplacingClipId(null);
+    setSelectedClipId(target.selectedClipId);
+    setMusicSelected(target.musicSelected);
+    seek(target.position);
+    triggerHaptic(10);
+    showToast(redo ? 'Wiederholt' : 'Rückgängig gemacht', 1000);
+  }, [historyBlocked, publish, seek, showToast, snapshot, stopPlayback]);
+
+  useEffect(() => {
+    const keydown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.altKey || !(event.ctrlKey || event.metaKey)) return;
+      const el = event.target;
+      if (el instanceof HTMLElement && (el.isContentEditable || el.closest('textarea, select, [role="textbox"], input:not([type="range"])'))) return;
+      const key = event.key.toLowerCase();
+      if (key !== 'z' && key !== 'y') return;
+      event.preventDefault();
+      handleHistory(key === 'y' || event.shiftKey);
+    };
+    window.addEventListener('keydown', keydown);
+    return () => window.removeEventListener('keydown', keydown);
+  }, [handleHistory]);
 
   // Finalize a recorded audio blob IMMEDIATELY (0ms non-blocking!) so user can start
   // the next sentence right away, while high-res waveform & exact decode refine silently in background!
@@ -264,33 +398,9 @@ export default function App() {
         setSelectedClipId(null);
       }
 
-      clipsRef.current = nextClips;
-      setClips(nextClips);
-      const immediateTotal = nextClips.reduce((sum, c) => sum + getClipTimelineSpan(c), 0);
-      savedTotalDurationRef.current = immediateTotal;
-      livePlayheadRef.current = immediateTotal;
-      setPlayheadTime(immediateTotal);
-
-      if (replaceTargetId) {
-        showToast('Abschnitt ersetzt');
-      }
-
-      // 2. Persist immediately to IndexedDB
-      try {
-        const savedProject = replaceTargetId
-          ? await replaceClipAndUpdateProject(currentProject, replaceTargetId, newClip, nextClips)
-          : await saveClipAndUpdateProject(currentProject, newClip, nextClips);
-        projectRef.current = savedProject;
-        setProject(savedProject);
-        void refreshProjectList();
-      } catch (err) {
-        setErrorBanner(
-          err instanceof Error
-            ? `Aufnahme konnte nicht gespeichert werden: ${err.message}`
-            : 'Aufnahme konnte nicht gespeichert werden.',
-        );
-        return;
-      }
+      edit({ clips: nextClips }, { end: true });
+      replacingClipIdRef.current = null;
+      if (replaceTargetId) showToast('Abschnitt ersetzt');
 
       // 3. Silently decode exact sample duration & high-res peaks in background (never blocks next take!)
       void (async () => {
@@ -300,49 +410,22 @@ export default function App() {
           if (!decodedBuffer || !Number.isFinite(decodedBuffer.duration) || decodedBuffer.duration <= 0) {
             return;
           }
-          playerRef.current?.cacheBuffer(newClip.id, decodedBuffer);
-          const exactDuration = decodedBuffer.duration;
-          const exactPeaks = extractWaveformPeaks(decodedBuffer);
-
-          // Only update clip if it still exists in the current project (wasn't undone/deleted),
-          // preserving any user trim or label edits made in the meantime.
-          const existing = clipsRef.current.find((c) => c.id === newClip.id);
-          if (!existing) return;
-
-          const untouchedTrimEnd = Math.abs(existing.trimEnd - existing.duration) < 0.05;
-          const refinedClip: AudioClip = {
-            ...existing,
-            duration: exactDuration,
-            trimStart: Math.min(existing.trimStart, Math.max(0, exactDuration - 0.05)),
-            trimEnd: untouchedTrimEnd
-              ? exactDuration
-              : Math.min(existing.trimEnd, exactDuration),
-            peaks: exactPeaks,
-          };
-          const updatedList = clipsRef.current.map((c) => (c.id === newClip.id ? refinedClip : c));
-          clipsRef.current = updatedList;
-          setClips(updatedList);
-          await saveClip(refinedClip);
-
-          const latestProj = projectRef.current;
-          if (latestProj && latestProj.id === currentProject.id) {
-            const exactTotal = updatedList.reduce((sum, c) => sum + getClipTimelineSpan(c), 0);
-            savedTotalDurationRef.current = exactTotal;
-            if (!recorderRef.current?.isRecording && !playerRef.current?.isPlaying) {
-              livePlayheadRef.current = exactTotal;
-              setPlayheadTime(exactTotal);
-            }
-            const updatedProj = await saveProject({ ...latestProj, totalDuration: exactTotal });
-            projectRef.current = updatedProj;
-            setProject(updatedProj);
-            void refreshProjectList();
+          const data = current.current;
+          if (!data || data.project.id !== currentProject.id) return;
+          const refined = refineSource(data, result.blob, decodedBuffer.duration, extractWaveformPeaks(decodedBuffer));
+          if (data === refined) return;
+          if (refined.clips.some(c => c.id === newClip.id)) playerRef.current?.cacheBuffer(newClip.id, decodedBuffer);
+          publish(refined, 'edit');
+          if (!recorderRef.current?.isRecording && !playerRef.current?.isPlaying &&
+              Math.abs(livePlayheadRef.current - data.project.totalDuration) < 0.01) {
+            seek(refined.project.totalDuration);
           }
         } catch {
           // Keep approxDuration and livePeaks gracefully
         }
       })();
     },
-    [refreshProjectList, showToast],
+    [edit, publish, seek, showToast],
   );
 
   // Initialize DB, capabilities, 60fps ref-driven recorder & player once on mount
@@ -402,17 +485,11 @@ export default function App() {
 
     void (async () => {
       try {
-        const [caps, initial, allProjects] = await Promise.all([
-          detectBrowserCapabilities(),
-          ensureInitialProject(),
-          listProjects(),
-        ]);
+        const [caps, initial] = await Promise.all([detectBrowserCapabilities(), ensureInitialProject()]);
+        const history = await loadHistory(initial.project.id, initial.clips, initial.music);
         if (!active) return;
         setCapabilities(caps);
-        setProject(initial.project);
-        setClips(initial.clips);
-        setMusic(initial.music);
-        setProjects(allProjects);
+        publish({ ...initial, history }, 'load');
         const total = initial.clips.reduce((s, c) => s + getClipTimelineSpan(c), 0);
         livePlayheadRef.current = total;
         setPlayheadTime(total);
@@ -431,27 +508,22 @@ export default function App() {
     return () => {
       active = false;
       if (liveReplayTimerRef.current !== null) window.clearTimeout(liveReplayTimerRef.current);
-      if (projectSaveTimerRef.current !== null) {
-        window.clearTimeout(projectSaveTimerRef.current);
-        projectSaveTimerRef.current = null;
-        if (projectRef.current) void saveProject(projectRef.current);
-      }
       void wakeLockRef.current?.release();
       recorder.dispose();
       player.dispose();
     };
-  }, [finalizeRecordingResult]);
+  }, [finalizeRecordingResult, publish]);
 
   // Background prewarm of merged WAV mix -> makes tapping "Anhören" 0ms instant & 100% iOS gesture-safe!
   // Debounced at 900ms so rapid consecutive sentence-by-sentence takes never trigger heavy DSP on main thread.
   useEffect(() => {
-    if (isRecording || isLoading || !project || clips.length === 0) return;
+    if (isRecording || isLoading || isPlaying || isPreparingPlay || showExport || view !== 'recorder' || !project || clips.length === 0) return;
     const timer = window.setTimeout(() => {
       if (recorderRef.current?.isRecording) return;
       void playerRef.current?.prewarmMix(clips, project.audioSettings, music);
     }, 900);
     return () => window.clearTimeout(timer);
-  }, [clips, project, music, isRecording, isLoading]);
+  }, [clips, project?.audioSettings, music, isRecording, isLoading, isPlaying, isPreparingPlay, showExport, view]);
 
   const isScrubbedMidTimeline =
     !isRecording &&
@@ -484,28 +556,26 @@ export default function App() {
     return null;
   }, [clips, playheadTime, isRecording]);
 
-  // Update project metadata in 0ms UI state and debounce IndexedDB write (100ms) so typing/sliders stay 120fps!
-  const handleUpdateProject = useCallback(
-    (patch: Partial<Project>) => {
-      setProject((prev) => {
-        if (!prev) return prev;
-        const next: Project = { ...prev, ...patch };
-        projectRef.current = next;
-        if (projectSaveTimerRef.current !== null) {
-          window.clearTimeout(projectSaveTimerRef.current);
+  const handleUpdateProject = useCallback((patch: Partial<Project>) => {
+    const data = current.current;
+    if (!data) return;
+    if (patch.audioSettings) {
+      const previous = data.project.audioSettings;
+      const changed = (Object.keys(previous) as (keyof AudioEnhancementSettings)[])
+        .filter(key => previous[key] !== patch.audioSettings![key]);
+      if (!changed.length) return;
+      if (changed.some(key => key !== 'showMicLevel')) {
+        const settings = { ...patch.audioSettings };
+        if (changed.includes('voicePreset')) {
+          if (settings.voicePreset === 'cinematic' && !settings.echo) settings.echo = 40;
+          else if (previous.voicePreset === 'cinematic' && previous.echo === 40) settings.echo = 0;
         }
-        projectSaveTimerRef.current = window.setTimeout(() => {
-          projectSaveTimerRef.current = null;
-          const latest = projectRef.current ?? next;
-          void saveProject(latest).then(() => {
-            void refreshProjectList();
-          });
-        }, 100);
-        return next;
-      });
-    },
-    [refreshProjectList],
-  );
+        edit({ audioSettings: settings }, { preview: true });
+        return;
+      }
+    }
+    publish({ ...data, project: { ...data.project, ...patch, updatedAt: Date.now() } }, 'defer');
+  }, [edit, publish]);
 
   // Import external audio file as a Voice Clip on Spur 1!
   const handleImportVoiceFile = useCallback(
@@ -537,14 +607,8 @@ export default function App() {
         };
 
         playerRef.current?.cacheBuffer(newClip.id, decoded);
-        const nextClips = [...clips, newClip];
-        const savedProject = await saveClipAndUpdateProject(project, newClip, nextClips);
-        setClips(nextClips);
-        setProject(savedProject);
-        const nextTotal = nextClips.reduce((s, c) => s + getClipTimelineSpan(c), 0);
-        livePlayheadRef.current = nextTotal;
-        setPlayheadTime(nextTotal);
-        void refreshProjectList();
+        if (project.id !== current.current?.project.id) return;
+        edit({ clips: [...clipsRef.current, newClip] }, { end: true });
         showToast(`Importiert: ${cleanLabel}`);
       } catch (err) {
         setErrorBanner(
@@ -557,7 +621,7 @@ export default function App() {
         if (importVoiceInputRef.current) importVoiceInputRef.current.value = '';
       }
     },
-    [project, isRecording, clips, refreshProjectList, showToast],
+    [project, isRecording, edit, showToast],
   );
 
   // Import Background Music Track on Spur 2!
@@ -592,8 +656,8 @@ export default function App() {
 
         if (music) playerRef.current?.evictBuffer(music.id);
         playerRef.current?.cacheBuffer(track.id, decoded);
-        await saveProjectMusic(track);
-        setMusic(track);
+        if (project.id !== current.current?.project.id) return;
+        edit({ music: track });
         setSelectedClipId(null);
         setMusicSelected(true);
         showToast(`Musik hinzugefügt: ${cleanName}`);
@@ -608,67 +672,35 @@ export default function App() {
         if (importMusicInputRef.current) importMusicInputRef.current.value = '';
       }
     },
-    [project, isRecording, music, showToast],
+    [project, isRecording, music, edit, showToast],
   );
 
-  const handleUpdateMusic = useCallback(
-    (patch: Partial<BackgroundMusic>) => {
-      setMusic((prev) => {
-        if (!prev) return prev;
-        const next: BackgroundMusic = { ...prev, ...patch };
-        playerRef.current?.setLiveMusicVolume(next.volume);
-        if (playerRef.current?.isPlaying && clipsRef.current.length > 0) {
-          if (liveReplayTimerRef.current !== null) window.clearTimeout(liveReplayTimerRef.current);
-          liveReplayTimerRef.current = window.setTimeout(() => {
-            const startAt =
-              livePlayheadRef.current >= savedTotalDurationRef.current - 0.12
-                ? 0
-                : livePlayheadRef.current;
-            void playerRef.current?.playTimeline(
-              clipsRef.current,
-              startAt,
-              projectRef.current?.audioSettings,
-              next,
-            );
-          }, 160);
-        }
-        void saveProjectMusic(next);
-        return next;
-      });
-    },
-    [],
-  );
+  const handleUpdateMusic = useCallback((patch: Partial<BackgroundMusic>) => {
+    const track = musicRef.current;
+    if (track) edit({ music: { ...track, ...patch } }, { preview: true });
+  }, [edit]);
 
   const handleRemoveMusic = useCallback(async () => {
     if (!project || !music) return;
     playerRef.current?.stop();
     playerRef.current?.evictBuffer(music.id);
-    await deleteProjectMusic(project.id);
-    setMusic(null);
+    edit({ music: null });
     setMusicSelected(false);
     showToast('Musik entfernt');
-  }, [project, music, showToast]);
+  }, [project, music, showToast, edit]);
 
   const handleClearAllAudio = useCallback(async () => {
     if (!project || isRecording) return;
     playerRef.current?.stop();
     playerRef.current?.clearCache();
     triggerHaptic([14, 40, 14]);
-    const clearedProject = await clearAllProjectAudio(project);
-    setClips([]);
-    setMusic(null);
-    setProject(clearedProject);
+    edit({ clips: [], music: null });
     setSelectedClipId(null);
     setMusicSelected(false);
     setReplacingClipId(null);
-    setLastRemovedClip(null);
     setShowClearAllConfirm(false);
-    livePlayheadRef.current = 0;
-    setPlayheadTime(0);
-    if (timerElRef.current) timerElRef.current.textContent = formatTimeCentis(0);
-    void refreshProjectList();
-    showToast('Alle Aufnahmen gelöscht');
-  }, [project, isRecording, refreshProjectList, showToast]);
+    showToast('Alle Aufnahmen entfernt');
+  }, [project, isRecording, edit, showToast]);
 
   // CapCut-style Split Clip at White Playhead Line!
   const handleSplitAtPlayhead = useCallback(async () => {
@@ -691,7 +723,6 @@ export default function App() {
       id: createId('clip'),
       trimStart: splitPoint,
       trimEnd: target.trimEnd,
-      peaks: [...target.peaks],
       effects: target.effects ? { ...target.effects } : undefined,
       createdAt: Date.now(),
       gapBefore: undefined,
@@ -706,18 +737,11 @@ export default function App() {
     const nextClips = [...clips];
     nextClips.splice(clipIndex, 1, leftClip, rightClip);
 
-    const savedProject = await saveMultipleClipsAndProject(
-      project,
-      [leftClip, rightClip],
-      nextClips,
-    );
-    setClips(nextClips);
-    setProject(savedProject);
+    edit({ clips: nextClips });
     setSelectedClipId(rightClip.id);
     setMusicSelected(false);
-    void refreshProjectList();
     showToast('Abschnitt geteilt');
-  }, [splitTarget, project, isRecording, clips, refreshProjectList, showToast]);
+  }, [splitTarget, project, isRecording, clips, edit, showToast]);
 
   // Start / Stop recording (mutex-protected, instant 0ms Stop UI, & queues ultra-fast Stop->Start taps!)
   const handleToggleRecord = useCallback(async () => {
@@ -739,9 +763,7 @@ export default function App() {
     const startFreshTake = async () => {
       const currentProj = projectRef.current;
       if (!currentProj) return;
-      playerRef.current?.stop();
-      playerRef.current?.cancelPrewarm();
-      setLastRemovedClip(null);
+      stopPlayback();
       setMusicSelected(false);
       timelineRef.current?.resetLiveRecording();
       triggerHaptic(16);
@@ -765,9 +787,8 @@ export default function App() {
       }
 
       try {
-        await recorder.start({
-          noiseSuppression: currentProj.audioSettings.noiseReduction,
-        });
+        // Keep the source dry so the noise filter remains fully reversible.
+        await recorder.start();
         if (startSpinnerTimer !== null) window.clearTimeout(startSpinnerTimer);
         setIsStartingRecord(false);
         recordingStartedAtMsRef.current = performance.now();
@@ -786,6 +807,7 @@ export default function App() {
     };
 
     recordMutexRef.current = true;
+    setRecordBusy(true);
     try {
       if (recorder.isRecording) {
         stoppingInProgressRef.current = true;
@@ -815,8 +837,9 @@ export default function App() {
       await startFreshTake();
     } finally {
       recordMutexRef.current = false;
+      setRecordBusy(false);
     }
-  }, [isProcessingClip, finalizeRecordingResult]);
+  }, [isProcessingClip, finalizeRecordingResult, stopPlayback]);
 
   // Hybrid Tap-OR-Hold Record Button (ZERO accidental instant-stops!):
   // Hold-to-Stop ONLY triggers if you deliberately hold for >= 750ms of ACTUAL recording time
@@ -875,70 +898,13 @@ export default function App() {
     void handleToggleRecord();
   }, [handleToggleRecord]);
 
-  // Restore recently undone/deleted clip within 5s safety window
-  const handleRestoreLastRemoved = useCallback(async () => {
-    if (!lastRemovedClip || !project || isRecording) return;
-    const { clip, index } = lastRemovedClip;
-    const insertAt = Math.max(0, Math.min(index, clips.length));
-    const nextClips = [...clips];
-    nextClips.splice(insertAt, 0, clip);
-
-    const savedProject = await saveClipAndUpdateProject(project, clip, nextClips);
-    setClips(nextClips);
-    setProject(savedProject);
-    setLastRemovedClip(null);
-    const nextTotal = nextClips.reduce((sum, c) => sum + getClipTimelineSpan(c), 0);
-    livePlayheadRef.current = nextTotal;
-    setPlayheadTime(nextTotal);
-    void refreshProjectList();
-    showToast('Abschnitt wiederhergestellt', 2000);
-  }, [lastRemovedClip, project, isRecording, clips, refreshProjectList, showToast]);
-
-  // 1-Click Undo Last Clip
-  const handleUndoLastClip = useCallback(async () => {
-    if (isRecording || isProcessingClip || !project || clips.length === 0) return;
-    playerRef.current?.stop();
-    triggerHaptic([10, 30, 10]);
-
-    const removedIndex = clips.length - 1;
-    const lastClip = clips[removedIndex];
-    const remaining = clips.slice(0, -1);
-
-    playerRef.current?.evictBuffer(lastClip.id);
-    if (selectedClipId === lastClip.id) setSelectedClipId(null);
-    if (replacingClipId === lastClip.id) setReplacingClipId(null);
-
-    const updatedProject = await removeClipAndUpdateProject(project, lastClip.id, remaining);
-    setClips(remaining);
-    setProject(updatedProject);
-    setLastRemovedClip({ clip: lastClip, index: removedIndex });
-    const nextTotal = remaining.reduce((sum, c) => sum + getClipTimelineSpan(c), 0);
-    livePlayheadRef.current = nextTotal;
-    setPlayheadTime(nextTotal);
-    void refreshProjectList();
-    showToast('Letzter Abschnitt entfernt', 5000, true);
-  }, [
-    isRecording,
-    isProcessingClip,
-    project,
-    clips,
-    selectedClipId,
-    replacingClipId,
-    refreshProjectList,
-    showToast,
-  ]);
-
   // Quick-Sound-Bar handlers directly on the main screen
   const handleSelectQuickPreset = useCallback(
     (preset: VoicePreset) => {
       if (!project) return;
       const nextSettings = { ...project.audioSettings, voicePreset: preset };
       handleUpdateProject({ audioSettings: nextSettings });
-      if (isPlaying && clips.length > 0) {
-        const startAt =
-          livePlayheadRef.current >= savedTotalDuration - 0.12 ? 0 : livePlayheadRef.current;
-        void playerRef.current?.playTimeline(clips, startAt, nextSettings, musicRef.current);
-      } else if (clips.length > 0) {
+      if (!isPlaying && clips.length > 0) {
         showToast(`Klang: ${VOICE_PRESET_INFO[preset].label}`, 1600);
       }
     },
@@ -951,11 +917,7 @@ export default function App() {
       const nextVal = !project.audioSettings[key];
       const nextSettings = { ...project.audioSettings, [key]: nextVal };
       handleUpdateProject({ audioSettings: nextSettings });
-      if (isPlaying && clips.length > 0 && (key === 'noiseReduction' || key === 'normalizeLoudness')) {
-        const startAt =
-          livePlayheadRef.current >= savedTotalDuration - 0.12 ? 0 : livePlayheadRef.current;
-        void playerRef.current?.playTimeline(clips, startAt, nextSettings, musicRef.current);
-      } else {
+      if (!isPlaying) {
         const label =
           key === 'noiseReduction'
             ? 'Rauschfilter'
@@ -973,21 +935,6 @@ export default function App() {
       if (!project) return;
       const nextSettings = { ...project.audioSettings, ...patch };
       handleUpdateProject({ audioSettings: nextSettings });
-      if (playerRef.current?.isPlaying && clipsRef.current.length > 0) {
-        if (liveReplayTimerRef.current !== null) window.clearTimeout(liveReplayTimerRef.current);
-        liveReplayTimerRef.current = window.setTimeout(() => {
-          const startAt =
-            livePlayheadRef.current >= savedTotalDurationRef.current - 0.12
-              ? 0
-              : livePlayheadRef.current;
-          void playerRef.current?.playTimeline(
-            clipsRef.current,
-            startAt,
-            nextSettings,
-            musicRef.current,
-          );
-        }, 180);
-      }
     },
     [project, handleUpdateProject],
   );
@@ -1066,27 +1013,9 @@ export default function App() {
     setSelectedClipId(null);
     if (replacingClipId === selectedClip.id) setReplacingClipId(null);
 
-    const updatedProject = await removeClipAndUpdateProject(project, selectedClip.id, remaining);
-    setClips(remaining);
-    setProject(updatedProject);
-    setLastRemovedClip({ clip: selectedClip, index: selectedClipIndex });
-    const nextTotal = remaining.reduce((sum, c) => sum + getClipTimelineSpan(c), 0);
-    const clamped = Math.min(playheadTime, nextTotal);
-    livePlayheadRef.current = clamped;
-    setPlayheadTime(clamped);
-    void refreshProjectList();
-    showToast('Abschnitt gelöscht', 5000, true);
-  }, [
-    selectedClip,
-    selectedClipIndex,
-    project,
-    isRecording,
-    clips,
-    replacingClipId,
-    playheadTime,
-    refreshProjectList,
-    showToast,
-  ]);
+    edit({ clips: remaining });
+    showToast('Abschnitt gelöscht');
+  }, [selectedClip, project, isRecording, clips, replacingClipId, edit, showToast]);
 
   const handleMoveSelectedClip = useCallback(
     async (direction: -1 | 1) => {
@@ -1099,92 +1028,18 @@ export default function App() {
       const [moved] = reordered.splice(selectedClipIndex, 1);
       reordered.splice(targetIdx, 0, moved);
 
-      setClips(reordered);
-      const updated = await saveProject({
-        ...project,
-        clipIds: reordered.map((c) => c.id),
-      });
-      setProject(updated);
-      void refreshProjectList();
+      edit({ clips: reordered });
     },
-    [project, selectedClipIndex, isRecording, clips, refreshProjectList],
+    [project, selectedClipIndex, isRecording, clips, edit],
   );
 
-  const handleTrimSelectedClip = useCallback(
-    async (trimStart: number, trimEnd: number) => {
-      if (!selectedClip || !project) return;
-      playerRef.current?.stop();
-
-      const updatedClip: AudioClip = {
-        ...selectedClip,
-        trimStart,
-        trimEnd,
-      };
-      const nextClips = clips.map((c) => (c.id === updatedClip.id ? updatedClip : c));
-      const nextTotal = nextClips.reduce((sum, c) => sum + getClipTimelineSpan(c), 0);
-      setClips(nextClips);
-      if (livePlayheadRef.current > nextTotal) {
-        livePlayheadRef.current = nextTotal;
-        setPlayheadTime(nextTotal);
-      }
-
-      await saveClip(updatedClip);
-      const updatedProject = await saveProject({
-        ...project,
-        totalDuration: nextTotal,
-      });
-      setProject(updatedProject);
-      void refreshProjectList();
-    },
-    [selectedClip, project, clips, refreshProjectList],
-  );
-
-  const handleUpdateSelectedClipGap = useCallback(
-    async (gapSeconds: number) => {
-      if (!selectedClip || !project) return;
-      playerRef.current?.stop();
-
-      const cleanGap = gapSeconds > 0.05 ? Number(gapSeconds.toFixed(2)) : undefined;
-      const updatedClip: AudioClip = {
-        ...selectedClip,
-        gapBefore: cleanGap,
-      };
-      const nextClips = clips.map((c) => (c.id === updatedClip.id ? updatedClip : c));
-      const nextTotal = nextClips.reduce((sum, c) => sum + getClipTimelineSpan(c), 0);
-      setClips(nextClips);
-      await saveClip(updatedClip);
-      const updatedProject = await saveProject({
-        ...project,
-        totalDuration: nextTotal,
-      });
-      setProject(updatedProject);
-      void refreshProjectList();
-    },
-    [selectedClip, project, clips, refreshProjectList],
-  );
-
-  const handleUpdateSelectedClipEffects = useCallback(
-    async (effects: ClipAudioEffects | undefined) => {
-      if (!selectedClip || !project) return;
-      playerRef.current?.stop();
-
-      const updatedClip: AudioClip = {
-        ...selectedClip,
-        effects,
-      };
-      const nextClips = clips.map((c) => (c.id === updatedClip.id ? updatedClip : c));
-      const nextTotal = nextClips.reduce((sum, c) => sum + getClipTimelineSpan(c), 0);
-      setClips(nextClips);
-      await saveClip(updatedClip);
-      const updatedProject = await saveProject({
-        ...project,
-        totalDuration: nextTotal,
-      });
-      setProject(updatedProject);
-      void refreshProjectList();
-    },
-    [selectedClip, project, clips, refreshProjectList],
-  );
+  const updateSelected = (patch: Partial<AudioClip>) => {
+    if (!selectedClip || isRecording) return;
+    if ((Object.keys(patch) as (keyof AudioClip)[]).every(key =>
+      key === 'effects' ? JSON.stringify(selectedClip.effects) === JSON.stringify(patch.effects)
+        : selectedClip[key] === patch[key])) return;
+    edit({ clips: clips.map(c => c.id === selectedClip.id ? { ...c, ...patch } : c) });
+  };
 
   const handleDuplicateSelectedClip = useCallback(async () => {
     if (!selectedClip || !project || isRecording || selectedClipIndex < 0) return;
@@ -1195,7 +1050,6 @@ export default function App() {
       ...selectedClip,
       id: createId('clip'),
       createdAt: Date.now(),
-      peaks: [...selectedClip.peaks],
       effects: selectedClip.effects ? { ...selectedClip.effects } : undefined,
       gapBefore: undefined,
     };
@@ -1208,13 +1062,10 @@ export default function App() {
     const nextClips = [...clips];
     nextClips.splice(selectedClipIndex + 1, 0, copyClip);
 
-    const savedProject = await saveClipAndUpdateProject(project, copyClip, nextClips);
-    setClips(nextClips);
-    setProject(savedProject);
+    edit({ clips: nextClips });
     setSelectedClipId(copyClip.id);
-    void refreshProjectList();
     showToast('Abschnitt kopiert');
-  }, [selectedClip, selectedClipIndex, project, isRecording, clips, refreshProjectList, showToast]);
+  }, [selectedClip, selectedClipIndex, project, isRecording, clips, edit, showToast]);
 
   // Project Management Handlers
   const openProjectById = useCallback(async (projectId: string) => {
@@ -1227,9 +1078,8 @@ export default function App() {
       getProjectMusic(target.id),
     ]);
     playerRef.current?.clearCache();
-    setProject(target);
-    setClips(loadedClips);
-    setMusic(loadedMusic);
+    const history = await loadHistory(target.id, loadedClips, loadedMusic);
+    publish({ project: target, clips: loadedClips, music: loadedMusic, history }, 'load');
     setSelectedClipId(null);
     setMusicSelected(false);
     setReplacingClipId(null);
@@ -1238,7 +1088,7 @@ export default function App() {
     livePlayheadRef.current = total;
     setPlayheadTime(total);
     setView('recorder');
-  }, []);
+  }, [publish]);
 
   const handleCreateProject = useCallback(async () => {
     const count = projects.length + 1;
@@ -1251,13 +1101,15 @@ export default function App() {
 
   const handleRenameProject = useCallback(
     async (projectId: string, newName: string) => {
-      const updated = await renameProject(projectId, newName);
-      if (updated && project?.id === projectId) {
-        setProject(updated);
+      if (current.current?.project.id === projectId && view === 'recorder') {
+        handleUpdateProject({ name: newName });
+        return;
       }
+      const updated = await renameProject(projectId, newName);
+      if (updated && current.current?.project.id === projectId) publish({ ...current.current, project: updated }, 'load');
       await refreshProjectList();
     },
-    [project?.id, refreshProjectList],
+    [view, handleUpdateProject, publish, refreshProjectList],
   );
 
   const handleDuplicateProject = useCallback(
@@ -1283,35 +1135,26 @@ export default function App() {
         setSelectedClipId(null);
         setMusicSelected(false);
         setReplacingClipId(null);
-        if (remaining.length > 0) {
-          const next = remaining[0];
-          const [nextClips, nextMusic] = await Promise.all([
-            getProjectClips(next),
-            getProjectMusic(next.id),
-          ]);
-          setProject(next);
-          setClips(nextClips);
-          setMusic(nextMusic);
-          setLastProjectId(next.id);
-          const nextTotal = nextClips.reduce((sum, c) => sum + getClipTimelineSpan(c), 0);
-          livePlayheadRef.current = nextTotal;
-          setPlayheadTime(nextTotal);
-        } else {
-          const fresh = createDefaultProject('Neues Voiceover');
-          await saveProject(fresh);
-          setProject(fresh);
-          setClips([]);
-          setMusic(null);
-          setProjects([fresh]);
-          setLastProjectId(fresh.id);
-          livePlayheadRef.current = 0;
-          setPlayheadTime(0);
-        }
+        const next = remaining[0] ?? await saveProject(createDefaultProject('Neues Voiceover'));
+        const [nextClips, nextMusic] = await Promise.all([
+          getProjectClips(next), getProjectMusic(next.id),
+        ]);
+        const history = await loadHistory(next.id, nextClips, nextMusic);
+        publish({ project: next, clips: nextClips, music: nextMusic, history }, 'load');
+        if (!remaining.length) setProjects([next]);
+        setLastProjectId(next.id);
+        seek(next.totalDuration);
       }
       showToast('Projekt gelöscht');
     },
-    [project?.id, showToast],
+    [project?.id, showToast, publish, seek],
   );
+
+  const selectClip = useCallback((id: string | null) => {
+    setSelectedClipId(id);
+    if (id) setMusicSelected(false);
+    if (id !== replacingClipIdRef.current) setReplacingClipId(null);
+  }, []);
 
   if (isLoading || !project) {
     return (
@@ -1364,18 +1207,26 @@ export default function App() {
       />
 
       {/* Top Bar */}
-      <header className="flex items-center justify-between py-1.5">
+      <header inert={recordBusy || isProcessingClip} className="flex items-center justify-between py-1.5">
         <button
           type="button"
           data-testid="open-projects-btn"
-          onClick={() => {
-            if (isRecording) return;
-            playerRef.current?.stop();
+          onClick={async () => {
+            if (isRecording || recordMutexRef.current) return;
+            stopPlayback();
             recorderRef.current?.releaseStream();
-            void refreshProjectList();
-            setView('projects');
+            setIsProcessingClip(true);
+            try {
+              await flush();
+              await refreshProjectList();
+              setView('projects');
+            } catch {
+              setErrorBanner('Projekt konnte nicht gespeichert oder geöffnet werden.');
+            } finally {
+              setIsProcessingClip(false);
+            }
           }}
-          disabled={isRecording}
+          disabled={isRecording || isProcessingClip || isStartingRecord}
           className="flex min-w-0 items-center gap-1 rounded-xl py-1 pr-2 text-left transition-opacity disabled:opacity-40"
         >
           <ChevronLeft size={22} style={{ color: 'var(--text-secondary)' }} />
@@ -1443,7 +1294,7 @@ export default function App() {
       </header>
 
       {/* Main Content Stack */}
-      <main className="flex flex-1 flex-col justify-between gap-2 overflow-y-auto py-0.5">
+      <main inert={recordBusy || isProcessingClip} className="flex flex-1 flex-col justify-between gap-2 overflow-y-auto py-0.5">
         {/* Optional Teleprompter */}
         <TeleprompterCard
           project={project}
@@ -1599,11 +1450,7 @@ export default function App() {
             isPlaying={isPlaying}
             targetDuration={project.targetDuration}
             canSplitAtPlayhead={Boolean(splitTarget)}
-            onSelectClip={(id) => {
-              setSelectedClipId(id);
-              if (id) setMusicSelected(false);
-              if (id !== replacingClipId) setReplacingClipId(null);
-            }}
+            onSelectClip={selectClip}
             onSelectMusic={() => {
               setSelectedClipId(null);
               setReplacingClipId(null);
@@ -1638,6 +1485,7 @@ export default function App() {
             isPlaying={isPlaying}
             isReplacingArmed={replacingClipId === selectedClip.id}
             projectEcho={project.audioSettings.echo ?? 0}
+            projectPreset={project.audioSettings.voicePreset}
             onPlaySolo={() => void handlePlaySelectedClip()}
             onStopPlay={() => playerRef.current?.stop()}
             onToggleReplace={() =>
@@ -1646,9 +1494,10 @@ export default function App() {
             onDuplicate={() => void handleDuplicateSelectedClip()}
             onMoveLeft={() => void handleMoveSelectedClip(-1)}
             onMoveRight={() => void handleMoveSelectedClip(1)}
-            onUpdateTrim={(start, end) => void handleTrimSelectedClip(start, end)}
-            onUpdateGapBefore={(gap) => void handleUpdateSelectedClipGap(gap)}
-            onUpdateEffects={(fx) => void handleUpdateSelectedClipEffects(fx)}
+            onUpdateTrim={(trimStart, trimEnd) => updateSelected({ trimStart, trimEnd })}
+            onUpdateGapBefore={gap => updateSelected({ gapBefore: gap > 0.05 ? gap : undefined })}
+            onResetTrim={() => updateSelected({ trimStart: 0, trimEnd: selectedClip.duration, gapBefore: undefined })}
+            onUpdateEffects={effects => updateSelected({ effects })}
             onDelete={() => void handleDeleteSelectedClip()}
             onClose={() => {
               setSelectedClipId(null);
@@ -1666,11 +1515,11 @@ export default function App() {
         )}
       </main>
 
-      {/* Subtle Toast Feedback with optional 5s Restore button */}
+      {/* Status feedback */}
       {toast && (
         <div
           role="status"
-          className="fixed top-14 left-1/2 z-40 flex -translate-x-1/2 items-center gap-2.5 rounded-full px-4 py-1.5 text-xs font-medium shadow-lg"
+          className="pointer-events-none fixed top-14 left-1/2 z-40 flex -translate-x-1/2 items-center gap-2.5 rounded-full px-4 py-1.5 text-xs font-medium shadow-lg"
           style={{
             backgroundColor: 'var(--bg-elevated)',
             color: 'var(--text-primary)',
@@ -1678,46 +1527,33 @@ export default function App() {
           }}
         >
           <span>{toast}</span>
-          {lastRemovedClip && !isRecording && (
-            <button
-              type="button"
-              data-testid="restore-undo-btn"
-              onClick={() => void handleRestoreLastRemoved()}
-              className="rounded-full px-2 py-0.5 text-[11px] font-semibold"
-              style={{
-                backgroundColor: 'rgba(44, 156, 144, 0.22)',
-                color: 'var(--clip-teal-border)',
-              }}
-            >
-              Wiederherstellen
-            </button>
-          )}
         </div>
       )}
 
       {/* Bottom One-Handed Controls */}
       <footer className="mt-1.5 space-y-3 pt-1">
-        <div className="grid grid-cols-3 items-center">
-          {/* Undo Last Clip */}
-          <div className="flex justify-center">
-            <button
-              type="button"
-              data-testid="undo-btn"
-              onClick={() => void handleUndoLastClip()}
-              disabled={isRecording || isProcessingClip || clips.length === 0}
-              className="flex min-w-[76px] flex-col items-center gap-1 rounded-2xl py-1.5 transition-opacity active:scale-95 disabled:opacity-30"
-              style={{ color: 'var(--text-primary)' }}
-            >
-              <span
-                className="flex h-11 w-11 items-center justify-center rounded-full"
-                style={{ backgroundColor: 'var(--bg-card)' }}
-              >
-                <RotateCcw size={20} />
-              </span>
-              <span className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-                Rückgängig
-              </span>
-            </button>
+        <div className="grid grid-cols-[1fr_auto_1fr] items-center">
+          <div className="flex justify-center gap-1">
+            {([false, true] as const).map(redo => {
+              const label = redo ? 'Wiederholen' : 'Rückgängig';
+              const shortcut = redo ? 'Strg+Y' : 'Strg+Z';
+              const stack = redo ? editor?.history.future : editor?.history.past;
+              const Icon = redo ? Redo2 : Undo2;
+              return (
+                <button key={label} type="button" data-testid={redo ? 'redo-btn' : 'undo-btn'}
+                  onClick={() => handleHistory(redo)} disabled={historyBlocked || !stack?.length}
+                  title={label + ' (' + shortcut + ')'} aria-label={label}
+                  aria-keyshortcuts={redo ? 'Control+y Meta+Shift+z Control+Shift+z' : 'Control+z Meta+z'}
+                  className="flex min-w-0 flex-1 flex-col items-center gap-1 rounded-xl py-1.5 active:scale-95 disabled:opacity-30">
+                  <span className="flex h-11 w-11 items-center justify-center rounded-full bg-[var(--bg-card)]">
+                    <Icon size={20} />
+                  </span>
+                  <span className="text-[10px] font-medium text-[var(--text-secondary)] min-[405px]:text-[11px]">
+                    {label}
+                  </span>
+                </button>
+              );
+            })}
           </div>
 
           {/* Big Red Record / Stop Button */}
@@ -1784,7 +1620,7 @@ export default function App() {
               type="button"
               data-testid="play-btn"
               onClick={() => void handleTogglePlayAll()}
-              disabled={isRecording || isProcessingClip || isPreparingPlay || clips.length === 0}
+              disabled={recordBusy || isRecording || isProcessingClip || isPreparingPlay || clips.length === 0}
               className="flex min-w-[76px] flex-col items-center gap-1 rounded-2xl py-1.5 transition-opacity active:scale-95 disabled:opacity-30"
               style={{ color: 'var(--text-primary)' }}
             >
@@ -1815,11 +1651,11 @@ export default function App() {
           type="button"
           data-testid="export-btn"
           onClick={() => {
-            playerRef.current?.stop();
+            stopPlayback();
             recorderRef.current?.releaseStream(true);
             setShowExport(true);
           }}
-          disabled={isRecording || isProcessingClip || clips.length === 0}
+          disabled={recordBusy || isRecording || isProcessingClip || clips.length === 0}
           className="flex h-[52px] w-full items-center justify-center gap-2.5 rounded-2xl text-[15px] font-semibold shadow-sm transition-all active:scale-[0.99] disabled:opacity-35"
           style={{
             backgroundColor: 'var(--cta-bg)',
@@ -1898,7 +1734,7 @@ export default function App() {
             <h2 className="m-0 text-base font-bold">Alle Audios löschen?</h2>
             <p className="m-0 mt-1.5 text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
               {clips.length} {clips.length === 1 ? 'Audioabschnitt' : 'Audioabschnitte'}
-              {music ? ' und die Musik-Spur' : ''} werden komplett entfernt. Dein Sprechertext bleibt erhalten.
+              {music ? ' und die Musik-Spur' : ''} werden entfernt. Du kannst das rückgängig machen. Dein Sprechertext bleibt erhalten.
             </p>
             <div className="mt-4 grid grid-cols-2 gap-2">
               <button

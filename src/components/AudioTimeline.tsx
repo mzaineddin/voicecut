@@ -132,7 +132,7 @@ const ClipBlock = memo<ClipBlockProps>(
         d += `M${x} ${yTop}V${yBot}`;
       }
       return d;
-    }, [clip, innerWidth]);
+    }, [clip.peaks, clip.trimStart, clip.trimEnd, clip.duration, innerWidth]);
 
     const isCrimson = isSelected || isBeingReplaced;
     const hasFx = hasCustomClipEffects(clip);
@@ -150,7 +150,7 @@ const ClipBlock = memo<ClipBlockProps>(
         aria-pressed={isSelected}
         className="group relative mr-[2px] flex h-[74px] shrink-0 items-center justify-center overflow-hidden rounded-[13px] border-2 px-1.5"
         style={{
-          width: `${Math.max(MIN_CLIP_WIDTH_PX, widthPx - 2)}px`,
+          width: `${widthPx - 2}px`,
           backgroundColor: isCrimson ? 'var(--clip-red)' : 'var(--clip-teal)',
           borderColor: isSelected
             ? '#ffffff'

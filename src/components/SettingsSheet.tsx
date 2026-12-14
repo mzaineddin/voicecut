@@ -109,17 +109,17 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
     {
       key: 'noiseReduction',
       title: 'Umgebungsgeräusche filtern',
-      desc: 'Erkennt und filtert konstante Hintergrundgeräusche (Lüfter, Raumrauschen, Straße) bei Aufnahme, Anhören & Export.',
+      desc: 'Erkennt und filtert konstante Hintergrundgeräusche (Lüfter, Raumrauschen, Straße) beim Anhören und Export. Die Originalaufnahme bleibt erhalten.',
     },
     {
       key: 'normalizeLoudness',
       title: 'Lautstärkenormalisierung',
-      desc: 'Gleicht die Lautstärke aller Clips für TikTok & Reels beim Export an.',
+      desc: 'Gleicht den Sprachpegel beim Anhören und Export an.',
     },
     {
       key: 'trimSilence',
       title: 'Stille automatisch entfernen',
-      desc: 'Kürzt unnötige Stille am Anfang, Ende und bei langen Pausen beim Export.',
+      desc: 'Kürzt lange Pausen beim Anhören und Export. Manuell gesetzte Pausen bleiben erhalten.',
     },
     {
       key: 'showMicLevel',
@@ -333,73 +333,6 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
             })}
           </div>
 
-          {/* Direct Studio Fine-Tuning Sliders inside Settings */}
-          <div
-            className="mt-3 space-y-2.5 rounded-2xl border p-3 text-xs"
-            style={{
-              backgroundColor: 'var(--bg-elevated)',
-              borderColor: 'var(--border-subtle)',
-            }}
-          >
-            <div className="flex items-center gap-2.5">
-              <span className="w-20 shrink-0 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                Tiefe / Bass
-              </span>
-              <input
-                type="range"
-                min={-100}
-                max={100}
-                step={5}
-                value={project.audioSettings.warmth ?? 0}
-                onChange={(e) => patchAudioSettings({ warmth: Number(e.target.value) })}
-                className="flex-1 accent-[#f0324b]"
-              />
-              <span className="w-10 text-right tabular-nums text-[11px]">
-                {(project.audioSettings.warmth ?? 0) > 0
-                  ? `+${project.audioSettings.warmth}`
-                  : (project.audioSettings.warmth ?? 0)}
-                %
-              </span>
-            </div>
-
-            <div className="flex items-center gap-2.5">
-              <span className="w-20 shrink-0 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                Echo / Raum
-              </span>
-              <input
-                type="range"
-                min={0}
-                max={100}
-                step={5}
-                value={project.audioSettings.echo ?? 0}
-                onChange={(e) => patchAudioSettings({ echo: Number(e.target.value) })}
-                className="flex-1 accent-[#f0324b]"
-              />
-              <span className="w-10 text-right tabular-nums text-[11px]">
-                {project.audioSettings.echo ?? 0}%
-              </span>
-            </div>
-
-            <div className="flex items-center gap-2.5">
-              <span className="w-20 shrink-0 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                Lautstärke
-              </span>
-              <input
-                type="range"
-                min={50}
-                max={200}
-                step={5}
-                value={Math.round((project.audioSettings.voiceVolume ?? 1) * 100)}
-                onChange={(e) =>
-                  patchAudioSettings({ voiceVolume: Number(e.target.value) / 100 })
-                }
-                className="flex-1 accent-[#2c9c90]"
-              />
-              <span className="w-10 text-right tabular-nums text-[11px]">
-                {Math.round((project.audioSettings.voiceVolume ?? 1) * 100)}%
-              </span>
-            </div>
-          </div>
         </div>
 
         {/* Teleprompter Toggle */}

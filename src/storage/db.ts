@@ -1,3 +1,4 @@
+import type { AudioHistory, Snapshot } from '../history';
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import {
   DEFAULT_AUDIO_SETTINGS,
@@ -10,6 +11,7 @@ import {
 import { createId } from '../utils/format';
 
 interface VoiceCutDB extends DBSchema {
+  history: { key: string; value: StoredHistory };
   projects: {
     key: string;
     value: Project;
@@ -27,7 +29,7 @@ interface VoiceCutDB extends DBSchema {
 }
 
 const DB_NAME = 'voicecut-db';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const LAST_PROJECT_KEY = 'voicecut_last_project_id';
 
 let dbPromise: Promise<IDBPDatabase<VoiceCutDB>> | null = null;
@@ -40,6 +42,7 @@ export function getDB(): Promise<IDBPDatabase<VoiceCutDB>> {
   if (!dbPromise) {
     dbPromise = openDB<VoiceCutDB>(DB_NAME, DB_VERSION, {
       upgrade(db) {
+        if (!db.objectStoreNames.contains('history')) db.createObjectStore('history');
         if (!db.objectStoreNames.contains('projects')) {
           const projectStore = db.createObjectStore('projects', { keyPath: 'id' });
           projectStore.createIndex('by-updated', 'updatedAt');
@@ -139,8 +142,9 @@ export async function getProjectClips(project: Project): Promise<AudioClip[]> {
     const clip = byId.get(id);
     if (clip) ordered.push(clip);
   }
+  const known = new Set(project.clipIds);
   for (const clip of clips) {
-    if (!project.clipIds.includes(clip.id)) {
+    if (!known.has(clip.id)) {
       ordered.push(clip);
     }
   }
@@ -324,7 +328,8 @@ export async function duplicateProject(projectId: string): Promise<Project | nul
 export async function deleteProject(projectId: string): Promise<void> {
   const db = await getDB();
   const clips = await db.getAllFromIndex('clips', 'by-project', projectId);
-  const tx = db.transaction(['projects', 'clips', 'music'], 'readwrite');
+  const tx = db.transaction(['projects', 'clips', 'music', 'history'], 'readwrite');
+  await tx.objectStore('history').delete(projectId);
   await tx.objectStore('projects').delete(projectId);
   for (const clip of clips) {
     await tx.objectStore('clips').delete(clip.id);
@@ -358,4 +363,104 @@ export async function ensureInitialProject(): Promise<{
   await saveProject(fresh);
   setLastProjectId(fresh.id);
   return { project: fresh, clips: [], music: null };
+}
+
+type Media = Pick<AudioClip, 'blob' | 'peaks'>;
+type StoredClip = Omit<AudioClip, keyof Media>;
+type StoredMusic = Omit<BackgroundMusic, keyof Media>;
+type StoredSnapshot = Omit<Snapshot, 'clips' | 'music'> & {
+  clips: StoredClip[];
+  music: StoredMusic | null;
+};
+interface StoredHistory {
+  past: StoredSnapshot[];
+  future: StoredSnapshot[];
+  removed: Map<string, Media>;
+}
+
+// Active sources already live in the clips/music stores. Store only metadata
+// for them, plus one source per removed ID while the edit can still be undone.
+function packHistory({ clips, music, history }: EditorData): StoredHistory {
+  const active = new Set(clips.map(c => c.id));
+  if (music) active.add(music.id);
+  const removed = new Map<string, Media>();
+  function metadataFor<T extends AudioClip | BackgroundMusic>() {
+    const versions = new Map<T, Omit<T, keyof Media>>();
+    return (item: T) => {
+      const cached = versions.get(item);
+      if (cached) return cached;
+      const { blob, peaks, ...metadata } = item;
+      if (!active.has(item.id)) removed.set(item.id, { blob, peaks });
+      versions.set(item, metadata);
+      return metadata;
+    };
+  }
+  const packClip = metadataFor<AudioClip>();
+  const packMusic = metadataFor<BackgroundMusic>();
+  const store = (s: Snapshot): StoredSnapshot => ({
+    ...s, clips: s.clips.map(packClip), music: s.music && packMusic(s.music),
+  });
+  return { past: history.past.map(store), future: history.future.map(store), removed };
+}
+
+export async function loadHistory(id: string, clips: AudioClip[], music: BackgroundMusic | null): Promise<AudioHistory> {
+  const db = await getDB();
+  const saved = await db.get('history', id);
+  const empty = { past: [], future: [] };
+  if (!saved) return empty;
+  const sources = saved.removed;
+  for (const { id, blob, peaks } of clips) sources.set(id, { blob, peaks });
+  if (music) sources.set(music.id, { blob: music.blob, peaks: music.peaks });
+  function restoreMedia<T extends StoredClip | StoredMusic>() {
+    const versions = new Map<T, T & Media>();
+    return (item: T) => {
+      const cached = versions.get(item);
+      if (cached) return cached;
+      const restored = { ...item, ...sources.get(item.id)! };
+      versions.set(item, restored);
+      return restored;
+    };
+  }
+  const restoreClip = restoreMedia<StoredClip>();
+  const restoreMusic = restoreMedia<StoredMusic>();
+  const restore = (s: StoredSnapshot): Snapshot => ({
+    ...s,
+    clips: s.clips.map(restoreClip),
+    music: s.music && restoreMusic(s.music),
+  });
+  // Missing local media should never make the active project inaccessible.
+  if ([...saved.past, ...saved.future].some(s =>
+    s.clips.some(c => !sources.has(c.id)) || (s.music && !sources.has(s.music.id)))) return empty;
+  return { past: saved.past.map(restore), future: saved.future.map(restore) };
+}
+
+export interface EditorData {
+  project: Project;
+  clips: AudioClip[];
+  music: BackgroundMusic | null;
+  history: AudioHistory;
+}
+
+// One transaction keeps the timeline, removed audio and both history stacks in sync.
+export async function saveEdit(previous: EditorData, next: EditorData): Promise<void> {
+  const db = await getDB();
+  const tx = db.transaction(['projects', 'clips', 'music', 'history'], 'readwrite');
+  const pending: Promise<unknown>[] = [tx.done, tx.objectStore('projects').put(next.project)];
+  if (previous.clips !== next.clips) {
+    const old = new Map(previous.clips.map(c => [c.id, c]));
+    const store = tx.objectStore('clips');
+    for (const c of next.clips) {
+      if (old.get(c.id) !== c) pending.push(store.put(c));
+      old.delete(c.id);
+    }
+    for (const id of old.keys()) pending.push(store.delete(id));
+  }
+  if (previous.music !== next.music) {
+    const store = tx.objectStore('music');
+    pending.push(next.music ? store.put(next.music) : store.delete(next.project.id));
+  }
+  if (previous.history !== next.history) {
+    pending.push(tx.objectStore('history').put(packHistory(next), next.project.id));
+  }
+  await Promise.all(pending);
 }

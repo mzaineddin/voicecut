@@ -6,7 +6,8 @@ import {
   type BackgroundMusic,
 } from '../types';
 import { getAudioContextConstructor } from './capabilities';
-import { decodeBlobToAudioBuffer, mergeClipsToPCM } from './processor';
+import { decodeBlobToAudioBuffer, toMixTime, toTimelineTime, type SilenceCut } from './processor';
+import { mergeClipsToPCM } from './render';
 import { encodeWavBlob } from './exporter';
 import { setIOSAudioSession } from '../utils/device';
 
@@ -32,6 +33,8 @@ export class TimelinePlayer {
   private decodeContext: AudioContext | null = null;
   private bufferCache = new Map<string, AudioBuffer>();
   private audioEl: HTMLAudioElement | null = null;
+  private cachedCuts: SilenceCut[] = [];
+  private playingCuts: SilenceCut[] = [];
   private cachedMixKey = '';
   private cachedMixUrl: string | null = null;
   private activeCleanup: (() => void) | null = null;
@@ -42,6 +45,7 @@ export class TimelinePlayer {
   private callbacks: PlayerCallbacks = {};
   private playSessionId = 0;
   private prewarmToken = 0;
+  private backgroundMix?: AbortController;
   private audioUnlocked = false;
 
   constructor(callbacks?: PlayerCallbacks) {
@@ -77,6 +81,8 @@ export class TimelinePlayer {
 
   /** Cancel any in-flight background prewarm immediately (e.g. when user starts next recording). */
   public cancelPrewarm(): void {
+    this.backgroundMix?.abort();
+    this.backgroundMix = undefined;
     this.prewarmToken++;
   }
 
@@ -172,6 +178,7 @@ export class TimelinePlayer {
     const setSig = [
       settings?.voicePreset ?? 'original',
       settings?.noiseReduction ? 1 : 0,
+      settings?.trimSilence ? 1 : 0,
       settings?.normalizeLoudness ? 1 : 0,
       Math.round(settings?.warmth ?? 0),
       Math.round(settings?.clarity ?? 0),
@@ -179,7 +186,7 @@ export class TimelinePlayer {
       Math.round(settings?.echo ?? 0),
     ].join(',');
     const musSig = music
-      ? `${music.id}:${Math.round(music.volume * 100)}:${music.ducking ? 1 : 0}:${music.fadeOut ? 1 : 0}:${Math.round(music.startOffset)}`
+      ? `${music.id}:${Math.round(music.volume * 100)}:${music.ducking ? 1 : 0}:${music.fadeOut ? 1 : 0}:${music.startOffset}`
       : 'none';
     return `${clipSig}##${setSig}##${musSig}`;
   }
@@ -194,14 +201,13 @@ export class TimelinePlayer {
     music?: BackgroundMusic | null,
   ): Promise<void> {
     if (clips.length === 0) return;
-    const timelineSettings: Partial<AudioEnhancementSettings> = {
-      ...settings,
-      trimSilence: false,
-    };
-    const sig = this.buildMixSignature(clips, timelineSettings, music);
+    const sig = this.buildMixSignature(clips, settings, music);
     if (this.cachedMixUrl && this.cachedMixKey === sig) return;
 
-    const token = ++this.prewarmToken;
+    this.cancelPrewarm();
+    const token = this.prewarmToken;
+    const controller = new AbortController();
+    this.backgroundMix = controller;
     try {
       const ctx = await this.ensureContext();
       await Promise.all(clips.map((c) => this.decodeAndCache(c.id, c.blob)));
@@ -210,7 +216,7 @@ export class TimelinePlayer {
       }
       if (token !== this.prewarmToken) return;
 
-      const pcm = await mergeClipsToPCM(clips, this.bufferCache, timelineSettings, 44100, music, ctx);
+      const pcm = await mergeClipsToPCM(clips, this.bufferCache, settings, 44100, music, ctx, controller.signal);
       if (token !== this.prewarmToken || pcm.length === 0) return;
 
       const wavBlob = encodeWavBlob(pcm);
@@ -218,8 +224,11 @@ export class TimelinePlayer {
       this.invalidateMixCache();
       this.cachedMixUrl = url;
       this.cachedMixKey = sig;
+      this.cachedCuts = pcm.cuts ?? [];
     } catch {
-      // Prewarm failure is non-fatal; playTimeline will retry and surface any real error
+      // Playback retries canceled or failed prewarming.
+    } finally {
+      if (this.backgroundMix === controller) this.backgroundMix = undefined;
     }
   }
 
@@ -244,11 +253,7 @@ export class TimelinePlayer {
 
     const clampedStart = fromSeconds >= totalDuration - 0.08 ? 0 : Math.max(0, fromSeconds);
 
-    const timelineSettings: Partial<AudioEnhancementSettings> = {
-      ...settings,
-      trimSilence: false,
-    };
-    const sig = this.buildMixSignature(clips, timelineSettings, music);
+    const sig = this.buildMixSignature(clips, settings, music);
     let url = this.cachedMixUrl;
 
     if (!url || this.cachedMixKey !== sig) {
@@ -260,7 +265,7 @@ export class TimelinePlayer {
       }
       if (sessionId !== this.playSessionId) return;
 
-      const pcm = await mergeClipsToPCM(clips, this.bufferCache, timelineSettings, 44100, music, ctx);
+      const pcm = await mergeClipsToPCM(clips, this.bufferCache, settings, 44100, music, ctx);
       if (sessionId !== this.playSessionId || pcm.length === 0) return;
 
       const wavBlob = encodeWavBlob(pcm);
@@ -268,9 +273,11 @@ export class TimelinePlayer {
       url = URL.createObjectURL(wavBlob);
       this.cachedMixUrl = url;
       this.cachedMixKey = sig;
+      this.cachedCuts = pcm.cuts ?? [];
     }
 
-    await this.startAudioElement(audioEl, url, clampedStart, 0, totalDuration, sessionId);
+    this.playingCuts = this.cachedCuts;
+    await this.startAudioElement(audioEl, url, toMixTime(clampedStart, this.playingCuts), 0, totalDuration, sessionId);
   }
 
   /**
@@ -293,14 +300,10 @@ export class TimelinePlayer {
     const clipDur = getClipEffectiveDuration(clip);
     if (clipDur <= 0.005) return;
 
-    const timelineSettings: Partial<AudioEnhancementSettings> = {
-      ...settings,
-      trimSilence: false,
-    };
     const pcm = await mergeClipsToPCM(
       [{ ...clip, gapBefore: 0 }],
       this.bufferCache,
-      timelineSettings,
+      settings,
       44100,
       null,
       ctx,
@@ -309,6 +312,7 @@ export class TimelinePlayer {
 
     const wavBlob = encodeWavBlob(pcm);
     const soloUrl = URL.createObjectURL(wavBlob);
+    this.playingCuts = pcm.cuts ?? [];
 
     await this.startAudioElement(
       audioEl,
@@ -401,18 +405,12 @@ export class TimelinePlayer {
       // Call play() DIRECTLY without awaiting load() — mandatory for iOS Safari!
       await audioEl.play();
     } catch (err) {
-      this.runActiveCleanup();
-      if (sessionId === this.playSessionId) {
-        this.stopInternal(false);
-      }
+      if (sessionId !== this.playSessionId) return;
+      this.stopInternal(false);
       throw err;
     }
 
-    if (sessionId !== this.playSessionId) {
-      audioEl.pause();
-      this.runActiveCleanup();
-      return;
-    }
+    if (sessionId !== this.playSessionId) return;
 
     if (seekInsideAudio > 0.02 && audioEl.readyState >= 1) {
       applySeek();
@@ -429,7 +427,7 @@ export class TimelinePlayer {
       if (!this.isPlayingFlag || !this.audioEl) return;
       const currentPos = Math.min(
         this.totalPlayDuration,
-        this.playStartOffset + (this.audioEl.currentTime || 0),
+        this.playStartOffset + toTimelineTime(this.audioEl.currentTime || 0, this.playingCuts),
       );
       this.callbacks.onTimeUpdate?.(currentPos);
       if (this.audioEl.ended) {
@@ -469,6 +467,7 @@ export class TimelinePlayer {
   }
 
   public stop(): void {
+    this.cancelPrewarm();
     this.playSessionId++;
     if (!this.isPlayingFlag && !this.audioEl) return;
     this.stopInternal(false);
