@@ -23,6 +23,7 @@ import {
   type VoicePreset,
 } from '../types';
 import { formatDurationGerman } from '../utils/format';
+import { TrimWheel } from './TrimWheel';
 
 interface ClipActionBarProps {
   clip: AudioClip;
@@ -478,14 +479,17 @@ export const ClipActionBar: React.FC<ClipActionBarProps> = ({
         </div>
       )}
 
-      {/* Trim & Pause Sliders */}
+      {/* Trim & Pause Precision Jog-Wheels + Live Waveform Cut Preview */}
       {openPanel === 'trim' && (
         <div
-          className="mt-3 space-y-2.5 border-t pt-3 text-xs"
+          data-testid="clip-trim-panel"
+          className="mt-3 space-y-3 border-t pt-3 text-xs"
           style={{ borderColor: 'var(--border-subtle)' }}
         >
           <div className="flex items-center justify-between">
-            <span style={{ color: 'var(--text-secondary)' }}>Abschnitt kürzen & Pause</span>
+            <span className="font-medium" style={{ color: 'var(--text-secondary)' }}>
+              Fein-Schnitt (Rad langsam drehen)
+            </span>
             {(isTrimmed || gapBefore > 0.05) && (
               <button
                 type="button"
@@ -498,42 +502,86 @@ export const ClipActionBar: React.FC<ClipActionBarProps> = ({
             )}
           </div>
 
-          <div className="flex items-center gap-3">
-            <span className="w-12" style={{ color: 'var(--text-muted)' }}>
-              Anfang
-            </span>
-            <input
-              type="range"
-              min={0}
-              max={clip.duration}
-              step={0.05}
-              aria-label="Anfang kürzen"
-              value={clip.trimStart}
-              onChange={(e) => handleTrimStartChange(Number(e.target.value))}
-              className="min-w-0 flex-1 accent-[#2c9c90]"
-            />
-            <span className="w-12 text-right tabular-nums">{clip.trimStart.toFixed(2)}s</span>
-          </div>
+          {/* Mini Live Waveform Preview showing kept region vs trimmed-off start/end */}
+          {clip.duration > 0 && (
+            <div
+              className="relative flex h-11 w-full items-center overflow-hidden rounded-xl border px-1.5"
+              style={{
+                backgroundColor: 'var(--bg-app)',
+                borderColor: 'var(--border-subtle)',
+              }}
+            >
+              {/* Waveform bars */}
+              <div className="flex h-full w-full items-center justify-between gap-[2px]">
+                {(clip.peaks.length > 0 ? clip.peaks : [0.2, 0.5, 0.7, 0.4, 0.3])
+                  .filter((_, idx, arr) => {
+                    const step = Math.max(1, Math.floor(arr.length / 48));
+                    return idx % step === 0;
+                  })
+                  .slice(0, 48)
+                  .map((p, idx, arr) => {
+                    const posFrac = idx / Math.max(1, arr.length - 1);
+                    const startFrac = clip.trimStart / clip.duration;
+                    const endFrac = clip.trimEnd / clip.duration;
+                    const kept = posFrac >= startFrac && posFrac <= endFrac;
+                    return (
+                      <span
+                        key={idx}
+                        className="flex-1 rounded-full transition-colors duration-75"
+                        style={{
+                          height: `${Math.max(14, Math.round(p * 86))}%`,
+                          backgroundColor: kept ? 'var(--clip-teal-border)' : 'var(--text-muted)',
+                          opacity: kept ? 0.95 : 0.25,
+                        }}
+                      />
+                    );
+                  })}
+              </div>
 
-          <div className="flex items-center gap-3">
-            <span className="w-12" style={{ color: 'var(--text-muted)' }}>
-              Ende
-            </span>
-            <input
-              type="range"
-              min={0}
-              max={clip.duration}
-              step={0.05}
-              aria-label="Ende kürzen"
-              value={clip.trimEnd}
-              onChange={(e) => handleTrimEndChange(Number(e.target.value))}
-              className="min-w-0 flex-1 accent-[#2c9c90]"
-            />
-            <span className="w-12 text-right tabular-nums">{clip.trimEnd.toFixed(2)}s</span>
-          </div>
+              {/* Left & Right dimmed cut overlays + crisp cut lines */}
+              <div
+                className="pointer-events-none absolute inset-y-0 left-0 border-r-2 bg-black/45"
+                style={{
+                  width: `${Math.max(0, Math.min(100, (clip.trimStart / clip.duration) * 100))}%`,
+                  borderRightColor: 'var(--clip-teal-border)',
+                }}
+              />
+              <div
+                className="pointer-events-none absolute inset-y-0 right-0 border-l-2 bg-black/45"
+                style={{
+                  width: `${Math.max(0, Math.min(100, ((clip.duration - clip.trimEnd) / clip.duration) * 100))}%`,
+                  borderLeftColor: 'var(--accent-red)',
+                }}
+              />
+            </div>
+          )}
+
+          {/* Precision Gear Wheel: Anfang */}
+          <TrimWheel
+            label="Anfang abschneiden"
+            value={clip.trimStart}
+            min={0}
+            max={Math.max(0, Number((clip.trimEnd - minLength).toFixed(2)))}
+            accentColor="var(--clip-teal-border)"
+            testId="trim-wheel-start"
+            ariaLabel="Anfang kürzen (Präzisionsrad)"
+            onChange={handleTrimStartChange}
+          />
+
+          {/* Precision Gear Wheel: Ende */}
+          <TrimWheel
+            label="Ende abschneiden"
+            value={clip.trimEnd}
+            min={Math.min(clip.duration, Number((clip.trimStart + minLength).toFixed(2)))}
+            max={Number(clip.duration.toFixed(2))}
+            accentColor="var(--accent-red)"
+            testId="trim-wheel-end"
+            ariaLabel="Ende kürzen (Präzisionsrad)"
+            onChange={handleTrimEndChange}
+          />
 
           <div
-            className="flex items-center gap-3 border-t pt-2"
+            className="flex items-center gap-3 border-t pt-2.5"
             style={{ borderColor: 'var(--border-subtle)' }}
           >
             <span className="w-12" style={{ color: 'var(--text-muted)' }}>

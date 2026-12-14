@@ -440,11 +440,22 @@ async function main() {
     await page.getByTestId('timeline-clip-1').click();
     await page.getByTestId('clip-trim-btn').click();
     await page.getByTestId('clip-gap-slider').fill('0.8');
-    await page.getByLabel('Anfang kürzen').fill('0.15');
+    const trimWheel = page.getByTestId('trim-wheel-start');
+    const beforeTrim = Number(await trimWheel.getAttribute('aria-valuenow'));
+    const wheelBox = await trimWheel.boundingBox();
+    await page.mouse.move(wheelBox.x + wheelBox.width / 2, wheelBox.y + wheelBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(wheelBox.x + wheelBox.width / 2 + 36, wheelBox.y + wheelBox.height / 2, { steps: 6 });
+    await page.mouse.up();
+    const afterTrim = Number(await trimWheel.getAttribute('aria-valuenow'));
+    assert(afterTrim > beforeTrim + 0.1, `TrimWheel drag must advance trimStart (${beforeTrim} -> ${afterTrim})`);
     await page.getByRole('button', { name: 'Zurücksetzen' }).click();
     await shortcut('Control+z');
     assert(await page.getByTestId('clip-gap-slider').inputValue() === '0.8', 'Reset must undo gap and trim together');
-    assert(await page.getByLabel('Anfang kürzen').inputValue() === '0.15', 'Trim start after undo reset');
+    assert(
+      Math.abs(Number(await trimWheel.getAttribute('aria-valuenow')) - afterTrim) < 0.02,
+      'Trim start after undo reset',
+    );
     console.log('  ✓ Verlauf nach Neuladen und Projektwechsel, Musik, Schnitt und Pause');
 
     assert(bodyAfterClear.includes('Lieblingsprodukt'), 'Teleprompter script must stay intact after Clear All');
