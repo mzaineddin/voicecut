@@ -350,6 +350,7 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
             <input
               id="export-filename-input"
               type="text"
+              dir="auto"
               value={exportTitle}
               disabled={isExporting}
               onChange={(e) => {

@@ -21,6 +21,7 @@ interface TeleprompterCardProps {
 }
 
 const TARGET_PRESETS = [15, 20, 30, 45, 60];
+const ARABIC_OR_RTL_RE = /[\u0590-\u05FF\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
 
 export const TeleprompterCard: React.FC<TeleprompterCardProps> = ({
   project,
@@ -39,6 +40,7 @@ export const TeleprompterCard: React.FC<TeleprompterCardProps> = ({
   const lastFrameRef = useRef<number | null>(null);
 
   const { words, seconds: estimatedSeconds } = estimateSpeakingDuration(project.script);
+  const isRtlScript = ARABIC_OR_RTL_RE.test(project.script);
 
   useEffect(() => {
     setCustomTarget(project.targetDuration ? String(project.targetDuration) : '');
@@ -194,7 +196,7 @@ export const TeleprompterCard: React.FC<TeleprompterCardProps> = ({
         </div>
       </div>
 
-      {/* Body: Edit or Readable Scroll Area */}
+      {/* Body: Edit or Readable Scroll Area (full Arabic/RTL & diacritic safe) */}
       <div className="px-3.5 pb-2">
         {isEditing ? (
           <textarea
@@ -202,13 +204,17 @@ export const TeleprompterCard: React.FC<TeleprompterCardProps> = ({
             onChange={(e) => onUpdateProject({ script: e.target.value })}
             placeholder="Füge hier deinen Sprechertext für TikTok oder Reels ein …"
             rows={isExpanded ? 7 : 4}
+            dir="auto"
             autoFocus
-            className="w-full resize-none rounded-xl border p-2.5 text-sm leading-relaxed outline-none"
+            className="w-full resize-none rounded-xl border px-3 py-2.5 text-sm outline-none"
             style={{
               backgroundColor: 'var(--bg-elevated)',
               borderColor: 'var(--border-strong)',
               color: 'var(--text-primary)',
               fontSize: `${Math.min(20, project.teleprompterFontSize)}px`,
+              lineHeight: isRtlScript ? 1.85 : 1.55,
+              textAlign: isRtlScript ? 'right' : 'left',
+              unicodeBidi: 'plaintext',
             }}
           />
         ) : (
@@ -217,18 +223,31 @@ export const TeleprompterCard: React.FC<TeleprompterCardProps> = ({
             onClick={() => {
               if (!project.script.trim()) setIsEditing(true);
             }}
-            className="overflow-y-auto pr-1 leading-snug transition-all"
+            dir={isRtlScript ? 'rtl' : 'auto'}
+            className="overflow-x-hidden overflow-y-auto px-1.5 py-1.5 transition-all"
             style={{
-              maxHeight: isExpanded ? '210px' : '82px',
-              minHeight: '46px',
+              maxHeight: isExpanded ? (isRtlScript ? '240px' : '210px') : isRtlScript ? '112px' : '88px',
+              minHeight: isRtlScript ? '56px' : '46px',
               fontSize: `${project.teleprompterFontSize}px`,
+              lineHeight: isRtlScript ? 1.85 : 1.45,
+              textAlign: isRtlScript ? 'right' : 'left',
               color: project.script.trim() ? 'var(--text-primary)' : 'var(--text-muted)',
               cursor: project.script.trim() ? 'default' : 'pointer',
               WebkitOverflowScrolling: 'touch',
             }}
           >
             {project.script.trim() ? (
-              <p className="m-0 whitespace-pre-wrap font-medium">{project.script}</p>
+              <p
+                dir="auto"
+                className="m-0 break-words whitespace-pre-wrap font-medium"
+                style={{
+                  unicodeBidi: 'plaintext',
+                  overflowWrap: 'anywhere',
+                  wordBreak: 'normal',
+                }}
+              >
+                {project.script}
+              </p>
             ) : (
               <p className="m-0 text-sm">
                 Tippe hier, um deinen Sprechertext einzufügen (optional) …

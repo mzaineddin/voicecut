@@ -356,5 +356,10 @@ describe('VoiceCut Audio Processor & Exporter', () => {
       seconds: 3,
     });
     expect(sanitizeFilename('Mein Übungs-Text 1!', 'wav')).toBe('Mein-Uebungs-Text-1.wav');
+    expect(sanitizeFilename('فيديو تيك توك 1!', 'mp3')).toBe('فيديو-تيك-توك-1.mp3');
+    expect(estimateSpeakingDuration('مرحبا بكم في هذا الفيديو الجديد')).toEqual({
+      words: 6,
+      seconds: 2,
+    });
   });
 });

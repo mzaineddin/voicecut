@@ -78,7 +78,7 @@ export function sanitizeFilename(name: string, ext: string): string {
     .replace(/ü/g, 'ue')
     .replace(/Ü/g, 'Ue')
     .replace(/ß/g, 'ss')
-    .replace(/[^a-zA-Z0-9_-]+/g, '-')
+    .replace(/[^\p{L}\p{N}_-]+/gu, '-')
     .replace(/-+/g, '-')
     .replace(/^-|-$/g, '')
     .slice(0, 60);

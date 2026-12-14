@@ -115,6 +115,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                   <div className="flex items-center gap-2">
                     <input
                       type="text"
+                      dir="auto"
                       value={draftName}
                       onChange={(e) => setDraftName(e.target.value)}
                       onKeyDown={(e) => {
@@ -157,7 +158,9 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
-                        <span className="truncate text-base font-semibold">{project.name}</span>
+                        <span dir="auto" className="truncate text-base font-semibold">
+                          {project.name}
+                        </span>
                         {isActive && (
                           <span
                             className="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold"
