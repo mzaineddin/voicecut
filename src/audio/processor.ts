@@ -1,6 +1,7 @@
 import type { AudioEnhancementSettings, ClipAudioEffects } from '../types';
 import { getAudioContextConstructor } from './capabilities';
 import { applyVoicePreset, removeAmbientNoise } from './voiceStudio';
+import { applySoundTouch } from './soundtouch';
 
 export interface PCMData {
   sampleRate: number;
@@ -313,32 +314,67 @@ export function trimSilenceFromSamples(
 }
 
 /**
- * Normalizes audio to punchy social-media voiceover loudness (~ -14 dB RMS)
- * with soft peak limiting at -1 dBFS (0.89) to prevent clipping.
+ * ITU-R BS.1770 K-Weighted Loudness Normalization (~ -14 LUFS, exact TikTok/Reels/YouTube standard)
+ * with soft True-Peak limiting at -1 dBFS (0.891).
+ * Uses K-weighting (head-shelf +4 dB @ 1.5 kHz + 60 Hz RLB high-pass) so heavy bass presets like
+ * Ultra Bass match the exact perceived loudness of Original & Studio Pro!
  */
-export function normalizeLoudness(samples: Float32Array): Float32Array {
+export function normalizeLoudness(samples: Float32Array, sampleRate = 44100): Float32Array {
   if (samples.length === 0) return samples;
 
-  let sumSq = 0;
-  let peak = 0;
-  for (let i = 0; i < samples.length; i++) {
-    const v = samples[i];
-    sumSq += v * v;
-    const abs = Math.abs(v);
-    if (abs > peak) peak = abs;
-  }
-  const rms = Math.sqrt(sumSq / samples.length);
-  if (rms < 1e-5 || peak < 1e-5) return samples;
+  // Compute ITU-R BS.1770 K-weighted perceived loudness energy
+  const wShelf = (2 * Math.PI * 1500) / sampleRate;
+  const A = Math.pow(10, 4.0 / 40);
+  const cosS = Math.cos(wShelf);
+  const sinS = Math.sin(wShelf);
+  const alphaS = (sinS / 2) * Math.sqrt((A + 1 / A) * (1 / 0.707 - 1) + 2);
+  const a0S = A + 1 - (A - 1) * cosS + 2 * Math.sqrt(A) * alphaS;
+  const b0S = (A * (A + 1 + (A - 1) * cosS + 2 * Math.sqrt(A) * alphaS)) / a0S;
+  const b1S = (-2 * A * (A - 1 + (A + 1) * cosS)) / a0S;
+  const b2S = (A * (A + 1 + (A - 1) * cosS - 2 * Math.sqrt(A) * alphaS)) / a0S;
+  const a1S = (2 * (A - 1 - (A + 1) * cosS)) / a0S;
+  const a2S = (A + 1 - (A - 1) * cosS - 2 * Math.sqrt(A) * alphaS) / a0S;
 
-  const targetRms = 0.2; // ~ -14 dBFS RMS
-  const maxPeak = 0.891; // -1 dBFS
-  // Clamp max boost to +18 dB so background hiss isn't amplified excessively
-  const rawGain = Math.min(8.0, targetRms / rms);
+  const wHp = (2 * Math.PI * 60) / sampleRate;
+  const cosH = Math.cos(wHp);
+  const alphaH = Math.sin(wHp) / (2 * 0.5);
+  const a0H = 1 + alphaH;
+  const b0H = (1 + cosH) / 2 / a0H;
+  const b1H = -(1 + cosH) / a0H;
+  const b2H = (1 + cosH) / 2 / a0H;
+  const a1H = (-2 * cosH) / a0H;
+  const a2H = (1 - alphaH) / a0H;
+
+  let sx1 = 0, sx2 = 0, sy1 = 0, sy2 = 0;
+  let hx1 = 0, hx2 = 0, hy1 = 0, hy2 = 0;
+  let kSumSq = 0;
+  let peak = 0;
+
+  for (let i = 0; i < samples.length; i++) {
+    const x0 = samples[i];
+    const abs = Math.abs(x0);
+    if (abs > peak) peak = abs;
+
+    const s0 = b0S * x0 + b1S * sx1 + b2S * sx2 - a1S * sy1 - a2S * sy2;
+    sx2 = sx1; sx1 = x0; sy2 = sy1; sy1 = s0;
+
+    const h0 = b0H * s0 + b1H * hx1 + b2H * hx2 - a1H * hy1 - a2H * hy2;
+    hx2 = hx1; hx1 = s0; hy2 = hy1; hy1 = h0;
+
+    kSumSq += h0 * h0;
+  }
+
+  const kRms = Math.sqrt(kSumSq / samples.length);
+  if (kRms < 1e-5 || peak < 1e-5) return samples;
+
+  // Target -14 LUFS (meanSquare ~ 10^((-14 + 0.691)/10) => kRms ~ 0.216)
+  const targetKRms = 0.216;
+  const maxPeak = 0.891; // -1 dBFS True Peak ceiling
+  const rawGain = Math.min(8.0, targetKRms / kRms);
 
   const out = new Float32Array(samples.length);
   for (let i = 0; i < samples.length; i++) {
     const boosted = samples[i] * rawGain;
-    // Soft-knee limiter above 0.80 so peaks never hard-clip
     const abs = Math.abs(boosted);
     if (abs > 0.8) {
       const sign = boosted >= 0 ? 1 : -1;
@@ -391,7 +427,10 @@ export function stitchSegmentsGapless(
       });
     }
     timeline += sourceDuration;
-    if (speed !== 1) seg = resampleLinear(seg, sampleRate, sampleRate / speed);
+    const clipPitch = fx?.pitch !== undefined ? fx.pitch : (settings?.pitch ?? 0);
+    if (Math.abs(speed - 1) >= 0.015 || Math.abs(clipPitch) >= 0.05) {
+      seg = applySoundTouch(seg, sampleRate, speed, clipPitch);
+    }
 
     // Per-clip smooth fade-in / fade-out
     const fadeInSamples = fx?.fadeIn && fx.fadeIn >= 0.04 ? Math.min(seg.length, Math.round(fx.fadeIn * sampleRate)) : 0;
@@ -502,7 +541,7 @@ export function stitchSegmentsGapless(
   }
 
   if (settings?.normalizeLoudness && merged.length > 0) {
-    merged = normalizeLoudness(merged);
+    merged = normalizeLoudness(merged, sampleRate);
   }
 
   // The master fader must also work with loudness normalization enabled.

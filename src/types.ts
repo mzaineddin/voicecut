@@ -65,6 +65,8 @@ export interface AudioEnhancementSettings {
   voiceVolume: number;
   /** CapCut-style warm studio echo / room depth (0 .. 100, default 0) */
   echo: number;
+  /** Independent SoundTouch voice pitch shift in semitones (-6 .. +6, default 0) */
+  pitch?: number;
 }
 
 export const DEFAULT_AUDIO_SETTINGS: AudioEnhancementSettings = {
@@ -78,6 +80,7 @@ export const DEFAULT_AUDIO_SETTINGS: AudioEnhancementSettings = {
   clarity: 0,
   voiceVolume: 1.0,
   echo: 0,
+  pitch: 0,
 };
 
 export interface ClipAudioEffects {
@@ -87,8 +90,10 @@ export interface ClipAudioEffects {
   echo?: number;
   /** Per-clip voice preset override (undefined = inherit project voicePreset) */
   voicePreset?: VoicePreset;
-  /** Per-clip speed/pitch multiplier (0.75 .. 1.35, default 1.0; <1 = slower & deeper) */
+  /** Per-clip pitch-preserving tempo multiplier (0.75 .. 1.35, default 1.0 via SoundTouch) */
   speed?: number;
+  /** Per-clip independent pitch shift in semitones (-6 .. +6, undefined = inherit project pitch) */
+  pitch?: number;
   /** Smooth fade-in duration in seconds (0 .. 1.5, default 0) */
   fadeIn?: number;
   /** Smooth fade-out duration in seconds (0 .. 1.5, default 0) */
@@ -181,6 +186,7 @@ export function hasCustomClipEffects(clip: Pick<AudioClip, 'effects'>): boolean 
     fx.echo !== undefined ||
     fx.voicePreset !== undefined ||
     (fx.speed !== undefined && Math.abs(fx.speed - 1) >= 0.02) ||
+    (fx.pitch !== undefined && Math.abs(fx.pitch) >= 0.1) ||
     (fx.fadeIn !== undefined && fx.fadeIn >= 0.05) ||
     (fx.fadeOut !== undefined && fx.fadeOut >= 0.05)
   );

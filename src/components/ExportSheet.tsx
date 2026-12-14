@@ -113,6 +113,10 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
   if ((project.audioSettings.echo ?? 0) >= 4) {
     activeEnhancements.push(`Echo ${Math.round(project.audioSettings.echo)}%`);
   }
+  if (Math.abs(project.audioSettings.pitch ?? 0) >= 0.1) {
+    const p = project.audioSettings.pitch ?? 0;
+    activeEnhancements.push(`Tonhöhe ${p > 0 ? `+${p}` : p}`);
+  }
   if (project.audioSettings.normalizeLoudness) activeEnhancements.push('Normalisierung');
   if (project.audioSettings.trimSilence) activeEnhancements.push('Stille weg');
   if (music && music.volume > 0.001) {

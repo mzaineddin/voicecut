@@ -933,7 +933,11 @@ export default function App() {
   );
 
   const handleUpdateFineTune = useCallback(
-    (patch: Partial<Pick<AudioEnhancementSettings, 'warmth' | 'clarity' | 'voiceVolume' | 'echo'>>) => {
+    (
+      patch: Partial<
+        Pick<AudioEnhancementSettings, 'warmth' | 'clarity' | 'voiceVolume' | 'echo' | 'pitch'>
+      >,
+    ) => {
       if (!project) return;
       const nextSettings = { ...project.audioSettings, ...patch };
       handleUpdateProject({ audioSettings: nextSettings });

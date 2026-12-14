@@ -265,6 +265,26 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
 
             <div className="flex items-center gap-2.5">
               <span className="w-20 shrink-0 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                Tonhöhe
+              </span>
+              <input
+                type="range"
+                min={-6}
+                max={6}
+                step={0.5}
+                value={project.audioSettings.pitch ?? 0}
+                onChange={(e) => patchAudioSettings({ pitch: Number(e.target.value) })}
+                className="flex-1 accent-[#f0324b]"
+              />
+              <span className="w-10 text-right tabular-nums text-[11px]">
+                {(project.audioSettings.pitch ?? 0) > 0
+                  ? `+${project.audioSettings.pitch}`
+                  : (project.audioSettings.pitch ?? 0)}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2.5">
+              <span className="w-20 shrink-0 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
                 Lautstärke
               </span>
               <input

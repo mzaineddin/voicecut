@@ -12,7 +12,9 @@ interface QuickSoundBarProps {
   onSelectPreset: (preset: VoicePreset) => void;
   onToggleSetting: (key: 'noiseReduction' | 'aiNoiseReduction' | 'normalizeLoudness' | 'trimSilence') => void;
   onUpdateFineTune: (
-    patch: Partial<Pick<AudioEnhancementSettings, 'warmth' | 'clarity' | 'voiceVolume' | 'echo'>>,
+    patch: Partial<
+      Pick<AudioEnhancementSettings, 'warmth' | 'clarity' | 'voiceVolume' | 'echo' | 'pitch'>
+    >,
   ) => void;
 }
 
@@ -37,11 +39,13 @@ export const QuickSoundBar: React.FC<QuickSoundBarProps> = ({
 
   const activePreset = settings.voicePreset ?? 'original';
   const echoLevel = settings.echo ?? 0;
+  const pitchVal = settings.pitch ?? 0;
   const hasCustomTune =
     Math.abs(settings.warmth ?? 0) >= 4 ||
     Math.abs(settings.clarity ?? 0) >= 4 ||
     Math.abs((settings.voiceVolume ?? 1) - 1) >= 0.02 ||
-    echoLevel >= 4;
+    echoLevel >= 4 ||
+    Math.abs(pitchVal) >= 0.1;
 
   return (
     <section
@@ -217,7 +221,9 @@ export const QuickSoundBar: React.FC<QuickSoundBarProps> = ({
             {hasCustomTune && (
               <button
                 type="button"
-                onClick={() => onUpdateFineTune({ warmth: 0, clarity: 0, voiceVolume: 1, echo: 0 })}
+                onClick={() =>
+                  onUpdateFineTune({ warmth: 0, clarity: 0, voiceVolume: 1, echo: 0, pitch: 0 })
+                }
                 className="flex items-center gap-1 text-[11px] font-medium"
                 style={{ color: 'var(--clip-teal-border)' }}
               >
@@ -299,6 +305,26 @@ export const QuickSoundBar: React.FC<QuickSoundBarProps> = ({
               className="flex-1 accent-[#f0324b]"
             />
             <span className="w-10 text-right tabular-nums text-[11px]">{echoLevel}%</span>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <span className="w-20 shrink-0 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+              Tonhöhe
+            </span>
+            <input
+              type="range"
+              min={-6}
+              max={6}
+              step={0.5}
+              data-testid="pitch-slider"
+              aria-label="Tonhöhe in Halbtönen"
+              value={pitchVal}
+              onChange={(e) => onUpdateFineTune({ pitch: Number(e.target.value) })}
+              className="flex-1 accent-[#f0324b]"
+            />
+            <span className="w-10 text-right tabular-nums text-[11px]">
+              {pitchVal > 0 ? `+${pitchVal}` : pitchVal}
+            </span>
           </div>
         </div>
       )}

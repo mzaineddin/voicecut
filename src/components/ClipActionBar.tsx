@@ -391,10 +391,10 @@ export const ClipActionBar: React.FC<ClipActionBarProps> = ({
             <span className="w-11 text-right tabular-nums text-[11px]">{clipVolumePct}%</span>
           </div>
 
-          {/* Per-Clip Speed / Pitch (0.75x..1.35x) */}
+          {/* Per-Clip Pitch-Preserving Tempo (0.75x..1.35x via SoundTouch) */}
           <div className="flex items-center gap-2.5">
             <span className="w-20 shrink-0 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-              Tempo / Tief
+              Tempo
             </span>
             <input
               type="range"
@@ -409,6 +409,30 @@ export const ClipActionBar: React.FC<ClipActionBarProps> = ({
             />
             <span className="w-11 text-right tabular-nums text-[11px]">
               {clipSpeed.toFixed(2).replace('.', ',')}×
+            </span>
+          </div>
+
+          {/* Per-Clip Independent Pitch Shift (-6..+6 Semitones via SoundTouch) */}
+          <div className="flex items-center gap-2.5">
+            <span className="w-20 shrink-0 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+              Tonhöhe
+            </span>
+            <input
+              type="range"
+              min={-6}
+              max={6}
+              step={0.5}
+              data-testid="clip-pitch-slider"
+              aria-label="Abschnitt-Tonhöhe in Halbtönen"
+              value={fx.pitch ?? 0}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                patchEffects({ pitch: Math.abs(v) < 0.05 ? undefined : v });
+              }}
+              className="min-w-0 flex-1 accent-[#f0324b]"
+            />
+            <span className="w-11 text-right tabular-nums text-[11px]">
+              {fx.pitch !== undefined ? (fx.pitch > 0 ? `+${fx.pitch}` : `${fx.pitch}`) : 'Auto'}
             </span>
           </div>
 

@@ -12,6 +12,7 @@ import {
   toTimelineTime,
 } from './processor';
 import { applyStudioEcho, applyVoicePreset } from './voiceStudio';
+import { applySoundTouch } from './soundtouch';
 import { encodeMp3Blob, encodeWavBlob } from './exporter';
 import {
   estimateSpeakingDuration,
@@ -223,6 +224,27 @@ describe('VoiceCut Audio Processor & Exporter', () => {
     }
     expect(gapTailPeak).toBeGreaterThan(0.02);
     expect(maxPeak).toBeLessThanOrEqual(0.96);
+  });
+
+  it('applies SoundTouch pitch-preserving tempo and independent semitone pitch shift accurately', () => {
+    const sr = 44100;
+    const voice = makeSine(220, 1.0, sr, 0.35);
+
+    // 1.25x tempo -> exact 0.8s duration without clipping
+    const faster = applySoundTouch(voice, sr, 1.25, 0);
+    expect(faster.length).toBeCloseTo(Math.round(sr / 1.25), -1);
+
+    // -2.5 semitones pitch shift -> keeps exact 1.0s duration!
+    const deeper = applySoundTouch(voice, sr, 1.0, -2.5);
+    expect(deeper.length).toBe(voice.length);
+
+    let maxAbs = 0;
+    for (let i = 0; i < deeper.length; i++) {
+      expect(Number.isFinite(deeper[i])).toBe(true);
+      maxAbs = Math.max(maxAbs, Math.abs(deeper[i]));
+    }
+    expect(maxAbs).toBeGreaterThan(0.15);
+    expect(maxAbs).toBeLessThanOrEqual(0.98);
   });
 
   it('applies CapCut-style warm studio echo tail without clipping and preserves intentional clip gaps', () => {

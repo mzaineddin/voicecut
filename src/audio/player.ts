@@ -170,7 +170,7 @@ export class TimelinePlayer {
       .map((c) => {
         const fx = c.effects;
         const fxSig = fx
-          ? `v${Math.round((fx.volume ?? 1) * 100)}e${fx.echo ?? 'p'}p${fx.voicePreset ?? 'p'}s${Math.round((fx.speed ?? 1) * 100)}f${Math.round((fx.fadeIn ?? 0) * 10)}-${Math.round((fx.fadeOut ?? 0) * 10)}`
+          ? `v${Math.round((fx.volume ?? 1) * 100)}e${fx.echo ?? 'p'}p${fx.voicePreset ?? 'p'}s${Math.round((fx.speed ?? 1) * 100)}t${Math.round((fx.pitch ?? 99) * 10)}f${Math.round((fx.fadeIn ?? 0) * 10)}-${Math.round((fx.fadeOut ?? 0) * 10)}`
           : '';
         return `${c.id}:${c.trimStart.toFixed(3)}-${c.trimEnd.toFixed(3)}@${(c.gapBefore ?? 0).toFixed(2)}#${fxSig}`;
       })
@@ -185,6 +185,7 @@ export class TimelinePlayer {
       Math.round(settings?.clarity ?? 0),
       Math.round((settings?.voiceVolume ?? 1) * 100),
       Math.round(settings?.echo ?? 0),
+      Math.round((settings?.pitch ?? 0) * 10),
     ].join(',');
     const musSig = music
       ? `${music.id}:${Math.round(music.volume * 100)}:${music.ducking ? 1 : 0}:${music.fadeOut ? 1 : 0}:${music.startOffset}`
