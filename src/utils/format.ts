@@ -91,3 +91,44 @@ export function createId(prefix = 'id'): string {
   }
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
 }
+
+/**
+ * Checks whether a project still has an untouched default auto-generated name.
+ */
+export function isDefaultProjectName(name: string): boolean {
+  const trimmed = name.trim();
+  return (
+    !trimmed ||
+    trimmed === 'Mein erstes Voiceover' ||
+    trimmed === 'Neues Voiceover' ||
+    /^Voiceover\s+\d+$/i.test(trimmed)
+  );
+}
+
+/**
+ * Derives a clean, short project/audio title from the first 4-5 words of a script
+ * or spoken transcript (supports Arabic, German, English & mixed Unicode scripts).
+ */
+export function deriveTitleFromScript(text: string, maxWords = 5, maxChars = 42): string | null {
+  const firstLine = text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => line.length > 0);
+  if (!firstLine) return null;
+
+  const words = firstLine
+    .replace(/[^\p{L}\p{N}\s'-]+/gu, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (words.length === 0) return null;
+
+  let result = '';
+  for (let i = 0; i < Math.min(maxWords, words.length); i++) {
+    const candidate = result ? `${result} ${words[i]}` : words[i];
+    if (candidate.length > maxChars && result.length > 0) break;
+    result = candidate;
+  }
+  const finalTitle = result.slice(0, maxChars).trim();
+  return finalTitle.length > 0 ? finalTitle : null;
+}

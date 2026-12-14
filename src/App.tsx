@@ -51,7 +51,13 @@ import { detectBrowserCapabilities } from './audio/capabilities';
 import { decodeBlobToAudioBuffer, extractWaveformPeaks } from './audio/processor';
 import { translateMicError, VoiceRecorder, type RecordingResult } from './audio/recorder';
 import { TimelinePlayer } from './audio/player';
-import { createId, formatTimeCentis, formatTimeShort } from './utils/format';
+import {
+  createId,
+  deriveTitleFromScript,
+  formatTimeCentis,
+  formatTimeShort,
+  isDefaultProjectName,
+} from './utils/format';
 import { ScreenWakeLock, triggerHaptic } from './utils/device';
 import { TeleprompterCard } from './components/TeleprompterCard';
 import { AudioTimeline, type AudioTimelineHandle } from './components/AudioTimeline';
@@ -576,7 +582,20 @@ export default function App() {
         return;
       }
     }
-    publish({ ...data, project: { ...data.project, ...patch, updatedAt: Date.now() } }, 'defer');
+    const nextPatch: Partial<Project> = { ...patch };
+    if (typeof patch.script === 'string') {
+      const prevAuto = deriveTitleFromScript(data.project.script);
+      const canAutoName =
+        isDefaultProjectName(data.project.name) ||
+        (prevAuto !== null && data.project.name === prevAuto);
+      if (canAutoName) {
+        const nextAuto = deriveTitleFromScript(patch.script);
+        if (nextAuto) {
+          nextPatch.name = nextAuto;
+        }
+      }
+    }
+    publish({ ...data, project: { ...data.project, ...nextPatch, updatedAt: Date.now() } }, 'defer');
   }, [edit, publish]);
 
   // Import external audio file as a Voice Clip on Spur 1!
@@ -1240,6 +1259,7 @@ export default function App() {
             <div className="truncate text-lg font-bold tracking-tight">VoiceCut</div>
             {project.name !== 'Mein erstes Voiceover' && (
               <div
+                dir="auto"
                 className="truncate text-[11px] leading-tight"
                 style={{ color: 'var(--text-muted)' }}
               >

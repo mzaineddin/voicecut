@@ -15,9 +15,11 @@ import { applyStudioEcho, applyVoicePreset } from './voiceStudio';
 import { applySoundTouch } from './soundtouch';
 import { encodeMp3Blob, encodeWavBlob } from './exporter';
 import {
+  deriveTitleFromScript,
   estimateSpeakingDuration,
   formatTimeCentis,
   formatTimeShort,
+  isDefaultProjectName,
   sanitizeFilename,
 } from '../utils/format';
 
@@ -361,5 +363,14 @@ describe('VoiceCut Audio Processor & Exporter', () => {
       words: 6,
       seconds: 2,
     });
+    expect(deriveTitleFromScript('مرحبا بكم في هذا الفيديو الجديد اليوم!')).toBe(
+      'مرحبا بكم في هذا الفيديو',
+    );
+    expect(deriveTitleFromScript('Heute zeige ich euch mein Lieblingsprodukt!')).toBe(
+      'Heute zeige ich euch mein',
+    );
+    expect(isDefaultProjectName('Mein erstes Voiceover')).toBe(true);
+    expect(isDefaultProjectName('Voiceover 3')).toBe(true);
+    expect(isDefaultProjectName('مرحبا بكم')).toBe(false);
   });
 });

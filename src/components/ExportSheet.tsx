@@ -11,6 +11,7 @@ import {
   Square,
   Music,
   Film,
+  Mic,
 } from 'lucide-react';
 import {
   VOICE_PRESET_INFO,
@@ -30,7 +31,27 @@ import {
   type ExportResult,
 } from '../audio/exporter';
 import { setIOSAudioSession } from '../utils/device';
-import { formatTimeCentis, sanitizeFilename } from '../utils/format';
+import { deriveTitleFromScript, formatTimeCentis, sanitizeFilename } from '../utils/format';
+
+interface BrowserSpeechRecognition {
+  lang: string;
+  interimResults: boolean;
+  maxAlternatives: number;
+  onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+  onerror: (() => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
+
+function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null {
+  if (typeof window === 'undefined') return null;
+  const w = window as unknown as {
+    SpeechRecognition?: new () => BrowserSpeechRecognition;
+    webkitSpeechRecognition?: new () => BrowserSpeechRecognition;
+  };
+  return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
+}
 
 interface ExportSheetProps {
   project: Project;
@@ -70,6 +91,12 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [readyToShareRetry, setReadyToShareRetry] = useState(false);
+  const [isDictatingTitle, setIsDictatingTitle] = useState(false);
+  const [dictateLang, setDictateLang] = useState<'ar-SA' | 'de-DE'>(() =>
+    /[\u0600-\u06FF]/.test(project.script || project.name) ? 'ar-SA' : 'de-DE',
+  );
+  const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
+  const canDictateTitle = Boolean(getSpeechRecognitionCtor());
 
   const cachedPcmRef = useRef<PCMData | null>(null);
   const lastResultRef = useRef<ExportResult | null>(null);
@@ -92,6 +119,11 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
 
   useEffect(() => {
     return () => {
+      try {
+        recognitionRef.current?.stop();
+      } catch {
+        // ignore
+      }
       stopPreview();
       if (previewAudioRef.current) {
         previewAudioRef.current.src = '';
@@ -257,6 +289,43 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
     }
   };
 
+  const handleToggleDictateTitle = () => {
+    if (isDictatingTitle) {
+      try {
+        recognitionRef.current?.stop();
+      } catch {
+        // ignore
+      }
+      setIsDictatingTitle(false);
+      return;
+    }
+    const Ctor = getSpeechRecognitionCtor();
+    if (!Ctor) return;
+    stopPreview();
+    setError(null);
+    try {
+      const rec = new Ctor();
+      rec.lang = dictateLang;
+      rec.interimResults = false;
+      rec.maxAlternatives = 1;
+      rec.onresult = (ev) => {
+        const transcript = ev.results?.[0]?.[0]?.transcript ?? '';
+        const derived = deriveTitleFromScript(transcript, 5, 42);
+        if (derived) {
+          setExportTitle(derived);
+          setReadyToShareRetry(false);
+        }
+      };
+      rec.onerror = () => setIsDictatingTitle(false);
+      rec.onend = () => setIsDictatingTitle(false);
+      recognitionRef.current = rec;
+      setIsDictatingTitle(true);
+      rec.start();
+    } catch {
+      setIsDictatingTitle(false);
+    }
+  };
+
   const formatOptions: Array<{
     id: ExportFormat;
     label: string;
@@ -337,15 +406,48 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
           </button>
         </div>
 
-        {/* Editable Filename */}
+        {/* Editable Filename + Optional AR/DE Voice-Title Dictation */}
         <div className="mb-3">
-          <label
-            htmlFor="export-filename-input"
-            className="mb-1 block text-[11px] font-medium"
-            style={{ color: 'var(--text-secondary)' }}
-          >
-            Dateiname
-          </label>
+          <div className="mb-1 flex items-center justify-between">
+            <label
+              htmlFor="export-filename-input"
+              className="block text-[11px] font-medium"
+              style={{ color: 'var(--text-secondary)' }}
+            >
+              Dateiname
+            </label>
+            {canDictateTitle && (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={isExporting || isDictatingTitle}
+                  onClick={() => setDictateLang((l) => (l === 'ar-SA' ? 'de-DE' : 'ar-SA'))}
+                  className="rounded-md px-1.5 py-0.5 text-[10px] font-semibold"
+                  style={{
+                    backgroundColor: 'var(--bg-elevated)',
+                    color: 'var(--text-secondary)',
+                  }}
+                  title="Sprache für Titel-Diktat wechseln (Arabisch / Deutsch)"
+                >
+                  {dictateLang === 'ar-SA' ? 'AR' : 'DE'}
+                </button>
+                <button
+                  type="button"
+                  disabled={isExporting}
+                  onClick={handleToggleDictateTitle}
+                  aria-label="Titel kurz einsprechen"
+                  className="flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-semibold"
+                  style={{
+                    backgroundColor: isDictatingTitle ? 'var(--accent-red)' : 'var(--bg-elevated)',
+                    color: isDictatingTitle ? '#ffffff' : 'var(--text-primary)',
+                  }}
+                >
+                  <Mic size={11} />
+                  <span>{isDictatingTitle ? 'Hört zu …' : 'Einsprechen'}</span>
+                </button>
+              </div>
+            )}
+          </div>
           <div className="flex items-center gap-2">
             <input
               id="export-filename-input"
