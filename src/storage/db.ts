@@ -79,9 +79,19 @@ export function createDefaultProject(name = 'Neues Voiceover'): Project {
   };
 }
 
+const SESSION_PROJECT_KEY = 'voicecut_session_project_id';
+
 export function getLastProjectId(): string | null {
   try {
     return localStorage.getItem(LAST_PROJECT_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function getSessionProjectId(): string | null {
+  try {
+    return sessionStorage.getItem(SESSION_PROJECT_KEY);
   } catch {
     return null;
   }
@@ -91,8 +101,10 @@ export function setLastProjectId(projectId: string | null): void {
   try {
     if (projectId) {
       localStorage.setItem(LAST_PROJECT_KEY, projectId);
+      sessionStorage.setItem(SESSION_PROJECT_KEY, projectId);
     } else {
       localStorage.removeItem(LAST_PROJECT_KEY);
+      sessionStorage.removeItem(SESSION_PROJECT_KEY);
     }
   } catch {
     // Ignore storage quota / private mode errors
@@ -341,15 +353,51 @@ export async function deleteProject(projectId: string): Promise<void> {
   }
 }
 
-export async function ensureInitialProject(): Promise<{
+export async function ensureInitialProject(options?: {
+  startFreshOnNewSession?: boolean;
+}): Promise<{
   project: Project;
   clips: AudioClip[];
   music: BackgroundMusic | null;
 }> {
+  const startFresh = options?.startFreshOnNewSession ?? true;
   const projects = await listProjects();
+  const sessionId = getSessionProjectId();
   const lastId = getLastProjectId();
 
   if (projects.length > 0) {
+    // 1. Same browser session (e.g. page reload / Safari tab refresh) -> restore active project!
+    if (sessionId) {
+      const sameSession = projects.find((p) => p.id === sessionId);
+      if (sameSession) {
+        setLastProjectId(sameSession.id);
+        const [clips, music] = await Promise.all([
+          getProjectClips(sameSession),
+          getProjectMusic(sameSession.id),
+        ]);
+        return { project: sameSession, clips, music };
+      }
+    }
+
+    // 2. Fresh app open (new session) with "Neu starten beim Öffnen" enabled:
+    //    Keep all recorded projects safely saved in IndexedDB and open a clean empty workspace!
+    if (startFresh) {
+      for (const candidate of projects) {
+        if (candidate.clipIds.length === 0 && !candidate.script.trim()) {
+          const music = await getProjectMusic(candidate.id);
+          if (!music) {
+            setLastProjectId(candidate.id);
+            return { project: candidate, clips: [], music: null };
+          }
+        }
+      }
+      const fresh = createDefaultProject(`Voiceover ${projects.length + 1}`);
+      const savedFresh = await saveProject(fresh);
+      setLastProjectId(savedFresh.id);
+      return { project: savedFresh, clips: [], music: null };
+    }
+
+    // 3. Reopen last project (when user disabled "Neu starten beim Öffnen" in Settings)
     const target = (lastId && projects.find((p) => p.id === lastId)) || projects[0];
     setLastProjectId(target.id);
     const [clips, music] = await Promise.all([

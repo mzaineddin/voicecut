@@ -22,6 +22,7 @@ import {
 } from '../types';
 
 export const DEFAULT_EXPORT_FORMAT_KEY = 'voicecut_default_export_format';
+export const START_FRESH_ON_LAUNCH_KEY = 'voicecut_start_fresh_on_launch';
 
 export function loadDefaultExportFormat(): ExportFormat {
   try {
@@ -35,13 +36,25 @@ export function loadDefaultExportFormat(): ExportFormat {
   return 'mp3';
 }
 
+export function loadStartFreshOnLaunch(): boolean {
+  try {
+    const saved = localStorage.getItem(START_FRESH_ON_LAUNCH_KEY);
+    if (saved === 'false') return false;
+  } catch {
+    // ignore
+  }
+  return true;
+}
+
 interface SettingsSheetProps {
   theme: ThemeMode;
   project: Project;
   hasClips: boolean;
   isPlaying: boolean;
   defaultExportFormat: ExportFormat;
+  startFreshOnLaunch: boolean;
   onChangeDefaultExportFormat: (fmt: ExportFormat) => void;
+  onChangeStartFreshOnLaunch: (enabled: boolean) => void;
   onToggleTestPlay: () => void;
   onChangeTheme: (theme: ThemeMode) => void;
   onUpdateProject: (patch: Partial<Project>) => void;
@@ -64,7 +77,9 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   hasClips,
   isPlaying,
   defaultExportFormat,
+  startFreshOnLaunch,
   onChangeDefaultExportFormat,
+  onChangeStartFreshOnLaunch,
   onToggleTestPlay,
   onChangeTheme,
   onUpdateProject,
@@ -435,6 +450,47 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
               );
             })}
           </div>
+        </div>
+
+        {/* Startup Behavior Toggle */}
+        <div className="mb-5">
+          <div
+            className="mb-2 text-xs font-semibold uppercase tracking-wider"
+            style={{ color: 'var(--text-muted)' }}
+          >
+            App-Start
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={startFreshOnLaunch}
+            onClick={() => onChangeStartFreshOnLaunch(!startFreshOnLaunch)}
+            className="flex w-full items-center justify-between gap-3 rounded-2xl border p-3.5 text-left"
+            style={{
+              backgroundColor: 'var(--bg-elevated)',
+              borderColor: 'var(--border-subtle)',
+            }}
+          >
+            <div>
+              <div className="text-sm font-medium">Neu starten beim Öffnen</div>
+              <div className="mt-0.5 text-xs leading-snug" style={{ color: 'var(--text-secondary)' }}>
+                Startet immer mit einer leeren Aufnahme. Alle bisherigen Aufnahmen bleiben unter „&lt; VoiceCut“ gespeichert.
+              </div>
+            </div>
+            <span
+              className="relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors"
+              style={{
+                backgroundColor: startFreshOnLaunch ? 'var(--clip-teal)' : 'var(--bg-subtle)',
+              }}
+            >
+              <span
+                className="inline-block h-4.5 w-4.5 transform rounded-full bg-white shadow transition-transform"
+                style={{
+                  transform: startFreshOnLaunch ? 'translateX(22px)' : 'translateX(3px)',
+                }}
+              />
+            </span>
+          </button>
         </div>
 
         {/* Appearance */}

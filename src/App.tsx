@@ -68,7 +68,9 @@ import { ExportSheet } from './components/ExportSheet';
 import {
   DEFAULT_EXPORT_FORMAT_KEY,
   loadDefaultExportFormat,
+  loadStartFreshOnLaunch,
   SettingsSheet,
+  START_FRESH_ON_LAUNCH_KEY,
 } from './components/SettingsSheet';
 import { ProjectsView } from './components/ProjectsView';
 
@@ -89,6 +91,7 @@ export default function App() {
   const [defaultExportFormat, setDefaultExportFormat] = useState<ExportFormat>(
     loadDefaultExportFormat,
   );
+  const [startFreshOnLaunch, setStartFreshOnLaunch] = useState<boolean>(loadStartFreshOnLaunch);
   const [view, setView] = useState<'recorder' | 'projects'>('recorder');
   const [isLoading, setIsLoading] = useState(true);
 
@@ -491,7 +494,10 @@ export default function App() {
 
     void (async () => {
       try {
-        const [caps, initial] = await Promise.all([detectBrowserCapabilities(), ensureInitialProject()]);
+        const [caps, initial] = await Promise.all([
+          detectBrowserCapabilities(),
+          ensureInitialProject({ startFreshOnNewSession: loadStartFreshOnLaunch() }),
+        ]);
         const history = await loadHistory(initial.project.id, initial.clips, initial.music);
         if (!active) return;
         setCapabilities(caps);
@@ -1715,10 +1721,19 @@ export default function App() {
           hasClips={clips.length > 0}
           isPlaying={isPlaying}
           defaultExportFormat={defaultExportFormat}
+          startFreshOnLaunch={startFreshOnLaunch}
           onChangeDefaultExportFormat={(fmt) => {
             setDefaultExportFormat(fmt);
             try {
               localStorage.setItem(DEFAULT_EXPORT_FORMAT_KEY, fmt);
+            } catch {
+              // ignore
+            }
+          }}
+          onChangeStartFreshOnLaunch={(enabled) => {
+            setStartFreshOnLaunch(enabled);
+            try {
+              localStorage.setItem(START_FRESH_ON_LAUNCH_KEY, String(enabled));
             } catch {
               // ignore
             }

@@ -32,6 +32,7 @@ function makeDummyClip(id: string, projectId: string, duration = 2.0): AudioClip
 describe('VoiceCut IndexedDB Storage', () => {
   beforeEach(async () => {
     localStorage.clear();
+    sessionStorage.clear();
     const existing = await listProjects();
     for (const p of existing) {
       await deleteProject(p.id);
@@ -105,5 +106,33 @@ describe('VoiceCut IndexedDB Storage', () => {
     const remaining = await listProjects();
     expect(remaining.map((p) => p.id)).toEqual([copy!.id]);
     expect((await getProjectClips(copy!)).length).toBe(1);
+  });
+
+  it('starts a fresh empty project on new app session while preserving all previous recordings', async () => {
+    const first = await ensureInitialProject({ startFreshOnNewSession: true });
+    const c1 = makeDummyClip('clip_old', first.project.id, 3.0);
+    await saveClipAndUpdateProject(first.project, c1, [c1]);
+
+    // Simulate closing & reopening the app fresh (sessionStorage cleared!)
+    sessionStorage.clear();
+    resetDbConnection();
+    const reopened = await ensureInitialProject({ startFreshOnNewSession: true });
+
+    // Opens a fresh empty workspace
+    expect(reopened.project.id).not.toBe(first.project.id);
+    expect(reopened.clips).toHaveLength(0);
+
+    // Previous recording is still 100% saved in IndexedDB!
+    const all = await listProjects();
+    expect(all.length).toBe(2);
+    const oldSaved = all.find((p) => p.id === first.project.id);
+    expect(oldSaved).toBeDefined();
+    expect((await getProjectClips(oldSaved!)).map((c) => c.id)).toEqual(['clip_old']);
+
+    // Reopening fresh again without recording reuses the empty project (zero duplicate spam!)
+    sessionStorage.clear();
+    const reopenedAgain = await ensureInitialProject({ startFreshOnNewSession: true });
+    expect(reopenedAgain.project.id).toBe(reopened.project.id);
+    expect((await listProjects()).length).toBe(2);
   });
 });
