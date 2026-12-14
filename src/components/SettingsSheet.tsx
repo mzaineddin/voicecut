@@ -71,7 +71,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   onClose,
 }) => {
   const toggleAudioSetting = (
-    key: 'noiseReduction' | 'normalizeLoudness' | 'trimSilence' | 'showMicLevel',
+    key: 'noiseReduction' | 'aiNoiseReduction' | 'normalizeLoudness' | 'trimSilence' | 'showMicLevel',
   ) => {
     onUpdateProject({
       audioSettings: {
@@ -102,10 +102,15 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   const activePreset = project.audioSettings.voicePreset ?? 'original';
 
   const audioOptions: Array<{
-    key: 'noiseReduction' | 'normalizeLoudness' | 'trimSilence' | 'showMicLevel';
+    key: 'noiseReduction' | 'aiNoiseReduction' | 'normalizeLoudness' | 'trimSilence' | 'showMicLevel';
     title: string;
     desc: string;
   }> = [
+    {
+      key: 'aiNoiseReduction',
+      title: 'KI-Filter für Sprache',
+      desc: 'RNNoise reduziert störende Geräusche in der Sprachspur. Läuft lokal und ersetzt den normalen Rauschfilter. Die Musik bleibt unverändert.',
+    },
     {
       key: 'noiseReduction',
       title: 'Umgebungsgeräusche filtern',

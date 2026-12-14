@@ -306,6 +306,18 @@ async function main() {
     await page.getByTestId('play-btn').click();
     console.log(`  ✓ 2-Spur-Wiedergabe (Stimme + Studio Pro + Musik) ab ${scrubbedTime.toFixed(2)}s OK`);
 
+    await page.waitForFunction(() => !!navigator.serviceWorker.controller, null, { timeout: 10000 });
+    await context.setOffline(true);
+    const ai = page.getByTestId('quick-toggle-ai');
+    const classic = page.getByTestId('quick-toggle-noise');
+    if (await classic.getAttribute('aria-pressed') !== 'true') await classic.click();
+    await ai.click();
+    assert(await classic.getAttribute('aria-pressed') === 'false', 'Filters must not stack');
+    await shortcut('Control+z');
+    assert(await classic.getAttribute('aria-pressed') === 'true', 'Undo restores classic filter');
+    await shortcut('Control+y');
+    assert(await ai.getAttribute('aria-pressed') === 'true', 'Redo restores AI filter');
+
     // Step 7: Export MP3 (default), WAV, and MP4 Video (Black Screen 9:16)!
     console.log('Step 7: Export als MP3, WAV & MP4-Video (Schwarzes Bild)...');
     await page.getByTestId('export-btn').click();
@@ -364,6 +376,7 @@ async function main() {
 
     await page.getByRole('button', { name: 'Export schließen' }).click();
 
+    await context.setOffline(false);
     // Step 8: Reload Persistence (Clips + Music + Name + Preset!)
     console.log('Step 8: Seite neu laden & komplette Wiederherstellung (5 Clips + Musik)...');
     await page.reload({ waitUntil: 'networkidle' });

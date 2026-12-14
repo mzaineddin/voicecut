@@ -8,6 +8,7 @@ Satz für Satz einsprechen, Fehler mit einem Tipp rückgängig machen, direkt we
 
 ## Funktionen im Überblick
 
+- **KI-Filter** entfernt mit [RNNoise](https://github.com/xiph/rnnoise) Hintergrundgeräusche aus der Sprachspur. Er läuft lokal bei Wiedergabe und Export und ersetzt bei Aktivierung den klassischen Rauschfilter. Nach vollständigem Laden ist das Modell offline verfügbar.
 - **Satz-für-Satz-Aufnahme (TikTok-Prinzip):** Aufnahme mit einem Klick starten & stoppen. Jeder Satz wird als eigener Clip gespeichert und sofort nahtlos hinter dem vorherigen angeordnet – **ohne künstliche Pausen**.
 - **Rückgängig und Wiederholen** mit den Pfeilen neben der Aufnahmetaste oder **Strg+Z** und **Strg+Y** (auch **Strg+Umschalt+Z**, am Mac **⌘Z** und **⌘⇧Z**). Pro Projekt bleiben bis zu 50 Audiobearbeitungen lokal gespeichert, auch nach Neuladen. Das gilt auch für „Alle Audios löschen“. Beim Löschen des gesamten Projekts wird sein Verlauf entfernt. Neue Änderungen verwerfen die Wiederholen-Liste.
 - **Echo pro Abschnitt** durch Antippen des Clips und **FX · Echo**. Wähle **Projekt** für den gemeinsamen Wert, **Aus** für ein trockenes Signal oder stelle den Regler auf 0–100 %. Der restliche Klang des Clips bleibt erhalten.

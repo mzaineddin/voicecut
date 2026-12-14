@@ -561,11 +561,13 @@ export default function App() {
     if (!data) return;
     if (patch.audioSettings) {
       const previous = data.project.audioSettings;
-      const changed = (Object.keys(previous) as (keyof AudioEnhancementSettings)[])
+      const changed = (Object.keys(patch.audioSettings) as (keyof AudioEnhancementSettings)[])
         .filter(key => previous[key] !== patch.audioSettings![key]);
       if (!changed.length) return;
       if (changed.some(key => key !== 'showMicLevel')) {
         const settings = { ...patch.audioSettings };
+        if (changed.includes('aiNoiseReduction') && settings.aiNoiseReduction) settings.noiseReduction = false;
+        if (changed.includes('noiseReduction') && settings.noiseReduction) settings.aiNoiseReduction = false;
         if (changed.includes('voicePreset')) {
           if (settings.voicePreset === 'cinematic' && !settings.echo) settings.echo = 40;
           else if (previous.voicePreset === 'cinematic' && previous.echo === 40) settings.echo = 0;
@@ -912,14 +914,14 @@ export default function App() {
   );
 
   const handleToggleQuickAudio = useCallback(
-    (key: 'noiseReduction' | 'normalizeLoudness' | 'trimSilence') => {
+    (key: 'noiseReduction' | 'aiNoiseReduction' | 'normalizeLoudness' | 'trimSilence') => {
       if (!project) return;
       const nextVal = !project.audioSettings[key];
       const nextSettings = { ...project.audioSettings, [key]: nextVal };
       handleUpdateProject({ audioSettings: nextSettings });
       if (!isPlaying) {
         const label =
-          key === 'noiseReduction'
+          key === 'aiNoiseReduction' ? 'KI-Filter' : key === 'noiseReduction'
             ? 'Rauschfilter'
             : key === 'normalizeLoudness'
               ? 'Normalisierung'

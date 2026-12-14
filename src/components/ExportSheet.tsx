@@ -108,6 +108,7 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
   if (project.audioSettings.voicePreset && project.audioSettings.voicePreset !== 'original') {
     activeEnhancements.push(VOICE_PRESET_INFO[project.audioSettings.voicePreset].shortLabel);
   }
+  if (project.audioSettings.aiNoiseReduction) activeEnhancements.push('KI-Filter');
   if (project.audioSettings.noiseReduction) activeEnhancements.push('Rauschfilter');
   if ((project.audioSettings.echo ?? 0) >= 4) {
     activeEnhancements.push(`Echo ${Math.round(project.audioSettings.echo)}%`);

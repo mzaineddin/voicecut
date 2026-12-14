@@ -178,6 +178,7 @@ export class TimelinePlayer {
     const setSig = [
       settings?.voicePreset ?? 'original',
       settings?.noiseReduction ? 1 : 0,
+      settings?.aiNoiseReduction ? 1 : 0,
       settings?.trimSilence ? 1 : 0,
       settings?.normalizeLoudness ? 1 : 0,
       Math.round(settings?.warmth ?? 0),

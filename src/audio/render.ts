@@ -66,7 +66,7 @@ export async function mergeClipsToPCM(
   }
 
   // Small clips cost less to mix directly than to start a worker.
-  if (typeof Worker === 'undefined' || (segments.reduce((n, seg) => n + seg.length, 0) < chosenRate && !input.music)) {
+  if (segments.reduce((n, seg) => n + seg.length, 0) < chosenRate && !input.music && !settings?.aiNoiseReduction) {
     return mix(input);
   }
   signal?.throwIfAborted();
@@ -74,6 +74,7 @@ export async function mergeClipsToPCM(
   try {
     worker = new Worker(new URL('./mix.worker.ts', import.meta.url), { type: 'module' });
   } catch {
+    if (settings?.aiNoiseReduction) throw new Error('KI-Filter braucht Web Worker. Bitte den normalen Rauschfilter w\u00e4hlen.');
     return mix(input);
   }
   let abort: (() => void) | undefined;
@@ -81,7 +82,13 @@ export async function mergeClipsToPCM(
     return await new Promise<PCMData>((resolve, reject) => {
       abort = () => reject(new DOMException('Abgebrochen', 'AbortError'));
       signal?.addEventListener('abort', abort, { once: true });
-      worker.onmessage = event => resolve(event.data);
+      worker.onmessage = event => {
+        if (event.data.error) {
+          reject(new Error(settings?.aiNoiseReduction
+            ? 'KI-Filter nicht verfügbar. Bitte den normalen Rauschfilter wählen.'
+            : 'Audio konnte nicht gemischt werden.'));
+        } else resolve(event.data);
+      };
       worker.onerror = () => reject(new Error('Audio konnte nicht gemischt werden.'));
       const buffers = segments.map(s => s.buffer);
       if (input.music) buffers.push(input.music.samples.buffer);

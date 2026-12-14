@@ -7,6 +7,7 @@ const basePath = process.env.VITE_BASE_PATH || './';
 
 export default defineConfig({
   base: basePath,
+  worker: { format: 'es' },
   plugins: [
     react(),
     tailwindcss(),
@@ -41,7 +42,8 @@ export default defineConfig({
         ],
       },
       workbox: {
-        globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
+        maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
+        globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2,txt}'],
         cleanupOutdatedCaches: true,
         clientsClaim: true,
         skipWaiting: true,

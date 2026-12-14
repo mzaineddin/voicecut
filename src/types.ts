@@ -52,6 +52,7 @@ export const VOICE_PRESET_INFO: Record<
 
 export interface AudioEnhancementSettings {
   noiseReduction: boolean;
+  aiNoiseReduction: boolean;
   normalizeLoudness: boolean;
   trimSilence: boolean;
   showMicLevel: boolean;
@@ -68,6 +69,7 @@ export interface AudioEnhancementSettings {
 
 export const DEFAULT_AUDIO_SETTINGS: AudioEnhancementSettings = {
   noiseReduction: false,
+  aiNoiseReduction: false,
   normalizeLoudness: false,
   trimSilence: false,
   showMicLevel: false,

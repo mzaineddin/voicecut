@@ -10,7 +10,7 @@ interface QuickSoundBarProps {
   settings: AudioEnhancementSettings;
   disabled?: boolean;
   onSelectPreset: (preset: VoicePreset) => void;
-  onToggleSetting: (key: 'noiseReduction' | 'normalizeLoudness' | 'trimSilence') => void;
+  onToggleSetting: (key: 'noiseReduction' | 'aiNoiseReduction' | 'normalizeLoudness' | 'trimSilence') => void;
   onUpdateFineTune: (
     patch: Partial<Pick<AudioEnhancementSettings, 'warmth' | 'clarity' | 'voiceVolume' | 'echo'>>,
   ) => void;
@@ -133,6 +133,14 @@ export const QuickSoundBar: React.FC<QuickSoundBarProps> = ({
         >
           <AudioLines size={12} />
           <span>{echoLevel >= 4 ? `Echo ${echoLevel}%` : 'Echo'}</span>
+        </button>
+
+        <button type="button" disabled={disabled} data-testid="quick-toggle-ai"
+          aria-pressed={settings.aiNoiseReduction}
+          onClick={() => onToggleSetting('aiNoiseReduction')}
+          title="Hintergrundgeräusche aus Sprache filtern"
+          className="flex h-8 shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 text-xs font-medium text-[var(--text-secondary)] aria-pressed:bg-[var(--clip-teal)] aria-pressed:text-white disabled:opacity-40">
+          <Sparkles size={12} /> KI-Filter
         </button>
 
         {/* Ambient Noise Filter Toggle */}
