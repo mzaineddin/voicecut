@@ -53,6 +53,7 @@ export class TimelinePlayer {
   private cachedMixUrl: string | null = null;
   private activeCleanup: (() => void) | null = null;
   private isPlayingFlag = false;
+  private isLoadingPlayback = false;
   private playStartOffset = 0;
   private totalPlayDuration = 0;
   private rafId: number | null = null;
@@ -75,6 +76,10 @@ export class TimelinePlayer {
 
   public get isPlaying(): boolean {
     return this.isPlayingFlag;
+  }
+
+  public get isPlayingOrLoading(): boolean {
+    return this.isPlayingFlag || this.isLoadingPlayback;
   }
 
   public getCache(): Map<string, AudioBuffer> {
@@ -277,53 +282,63 @@ export class TimelinePlayer {
     if (clips.length === 0) return;
 
     const sessionId = ++this.playSessionId;
+    this.isLoadingPlayback = true;
     const audioEl = this.getAudioElement();
 
     const totalDuration = clips.reduce((sum, c) => sum + getClipTimelineSpan(c), 0);
-    if (totalDuration <= 0.005) return;
-
-    const clampedStart = fromSeconds >= totalDuration - 0.08 ? 0 : Math.max(0, fromSeconds);
-
-    // Long recordings (> 75s, e.g. 40-min imports): stream in 30-second windows (< 6 MB RAM, < 80ms start!)
-    if (totalDuration > STREAM_THRESHOLD_SEC) {
-      await this.playWindowedTimeline(
-        clips,
-        clampedStart,
-        0,
-        totalDuration,
-        settings,
-        music,
-        sessionId,
-        audioEl,
-      );
+    if (totalDuration <= 0.005) {
+      this.isLoadingPlayback = false;
       return;
     }
 
-    const sig = this.buildMixSignature(clips, settings, music);
-    let url = this.cachedMixUrl;
+    const clampedStart = fromSeconds >= totalDuration - 0.08 ? 0 : Math.max(0, fromSeconds);
 
-    if (!url || this.cachedMixKey !== sig) {
-      this.primeAudioElementSync(audioEl);
-      const ctx = await this.ensureContext();
-      await Promise.all(clips.map((c) => this.decodeAndCache(c.id, c.blob)));
-      if (music && music.volume > 0.001) {
-        await this.decodeAndCache(music.id, music.blob).catch(() => null);
+    try {
+      // Long recordings (> 120s, e.g. 40-90 min imports): stream in 90-second dual-audio windows!
+      if (totalDuration > STREAM_THRESHOLD_SEC) {
+        await this.playWindowedTimeline(
+          clips,
+          clampedStart,
+          0,
+          totalDuration,
+          settings,
+          music,
+          sessionId,
+          audioEl,
+        );
+        return;
       }
-      if (sessionId !== this.playSessionId) return;
 
-      const pcm = await mergeClipsToPCM(clips, this.bufferCache, settings, 44100, music, ctx);
-      if (sessionId !== this.playSessionId || pcm.length === 0) return;
+      const sig = this.buildMixSignature(clips, settings, music);
+      let url = this.cachedMixUrl;
 
-      const wavBlob = encodeWavBlob(pcm);
-      this.invalidateMixCache();
-      url = URL.createObjectURL(wavBlob);
-      this.cachedMixUrl = url;
-      this.cachedMixKey = sig;
-      this.cachedCuts = pcm.cuts ?? [];
+      if (!url || this.cachedMixKey !== sig) {
+        this.primeAudioElementSync(audioEl);
+        const ctx = await this.ensureContext();
+        await Promise.all(clips.map((c) => this.decodeAndCache(c.id, c.blob)));
+        if (music && music.volume > 0.001) {
+          await this.decodeAndCache(music.id, music.blob).catch(() => null);
+        }
+        if (sessionId !== this.playSessionId) return;
+
+        const pcm = await mergeClipsToPCM(clips, this.bufferCache, settings, 44100, music, ctx);
+        if (sessionId !== this.playSessionId || pcm.length === 0) return;
+
+        const wavBlob = encodeWavBlob(pcm);
+        this.invalidateMixCache();
+        url = URL.createObjectURL(wavBlob);
+        this.cachedMixUrl = url;
+        this.cachedMixKey = sig;
+        this.cachedCuts = pcm.cuts ?? [];
+      }
+
+      this.playingCuts = this.cachedCuts;
+      await this.startAudioElement(audioEl, url, toMixTime(clampedStart, this.playingCuts), 0, totalDuration, sessionId);
+    } finally {
+      if (sessionId === this.playSessionId) {
+        this.isLoadingPlayback = false;
+      }
     }
-
-    this.playingCuts = this.cachedCuts;
-    await this.startAudioElement(audioEl, url, toMixTime(clampedStart, this.playingCuts), 0, totalDuration, sessionId);
   }
 
   /**
@@ -673,6 +688,7 @@ export class TimelinePlayer {
   private stopInternal(endedNaturally: boolean): void {
     this.stopProgressLoop();
     this.isPlayingFlag = false;
+    this.isLoadingPlayback = false;
     this.streamHasNextChunk = false;
     this.streamAbort?.abort();
     this.streamAbort = undefined;

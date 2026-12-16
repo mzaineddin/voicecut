@@ -49,6 +49,7 @@ import {
 } from './storage/db';
 import { detectBrowserCapabilities } from './audio/capabilities';
 import { decodeBlobToAudioBuffer, extractWaveformPeaks } from './audio/processor';
+import { encodeMp3Blob } from './audio/exporter';
 import { translateMicError, VoiceRecorder, type RecordingResult } from './audio/recorder';
 import { TimelinePlayer } from './audio/player';
 import {
@@ -302,13 +303,13 @@ export default function App() {
     const history = drag.current === 'editing' ? data.history : recordEdit(data.history, before);
     if (drag.current === 'start') drag.current = 'editing';
     const next = withAudio(data, { ...before, ...patch }, history);
-    const refreshPlayback = options.preview && playerRef.current?.isPlaying;
+    const refreshPlayback = options.preview && playerRef.current?.isPlayingOrLoading;
     if (refreshPlayback) {
       if (liveReplayTimerRef.current !== null) window.clearTimeout(liveReplayTimerRef.current);
       liveReplayTimerRef.current = window.setTimeout(() => {
         const player = playerRef.current;
         const latest = current.current;
-        if (!player?.isPlaying || !latest || latest.project.id !== data.project.id) return;
+        if (!player?.isPlayingOrLoading || !latest || latest.project.id !== data.project.id) return;
         void player.playTimeline(latest.clips, livePlayheadRef.current,
           latest.project.audioSettings, latest.music).catch(() => setErrorBanner('Wiedergabe fehlgeschlagen.'));
       }, 160);
@@ -633,11 +634,39 @@ export default function App() {
         const peaks = extractWaveformPeaks(decoded);
         const cleanLabel = file.name.replace(/\.[^.]+$/, '').slice(0, 32);
 
+        // For large video files (> 25 MB, e.g. 60-min iPhone videos), store ONLY the extracted
+        // compact audio track in IndexedDB instead of gigabytes of video frames!
+        const isVideoFile =
+          file.type.startsWith('video/') || /\.(mp4|mov|m4v|3gp|webm)$/i.test(file.name);
+        let storedBlob: Blob = safeBlob;
+        let storedMime = file.type || 'audio/mp4';
+        if (isVideoFile && file.size > 25 * 1024 * 1024) {
+          try {
+            setImportStatus('Audiospur wird aus Video extrahiert …');
+            const compactMp3 = await encodeMp3Blob(
+              {
+                sampleRate: decoded.sampleRate,
+                channels: [decoded.getChannelData(0)],
+                length: decoded.length,
+                duration: decoded.duration,
+              },
+              128,
+              (pct) => setImportStatus(`Audiospur wird aus Video extrahiert … ${pct} %`),
+            );
+            if (compactMp3.size > 0 && compactMp3.size < safeBlob.size) {
+              storedBlob = compactMp3;
+              storedMime = 'audio/mpeg';
+            }
+          } catch {
+            // Keep original blob if compaction fails
+          }
+        }
+
         const newClip: AudioClip = {
           id: createId('clip'),
           projectId: project.id,
-          blob: safeBlob,
-          mimeType: file.type || 'audio/mp4',
+          blob: storedBlob,
+          mimeType: storedMime,
           duration,
           trimStart: 0,
           trimEnd: duration,
@@ -649,7 +678,7 @@ export default function App() {
         playerRef.current?.cacheBuffer(newClip.id, decoded);
         if (project.id !== current.current?.project.id) return;
         edit({ clips: [...clipsRef.current, newClip] }, { end: true });
-        await flush();
+        await flush().catch(() => {});
         showToast(`Importiert: ${cleanLabel}`);
       } catch (err) {
         setErrorBanner(
@@ -702,7 +731,7 @@ export default function App() {
         playerRef.current?.cacheBuffer(track.id, decoded);
         if (project.id !== current.current?.project.id) return;
         edit({ music: track });
-        await flush();
+        await flush().catch(() => {});
         setSelectedClipId(null);
         setMusicSelected(true);
         showToast(`Musik hinzugefügt: ${cleanName}`);

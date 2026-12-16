@@ -501,5 +501,16 @@ describe('VoiceCut Audio Processor & Exporter', () => {
     );
     expect(mp3Res.blob.type).toBe('audio/mpeg');
     expect(mp3Res.blob.size).toBeGreaterThan(100_000);
+
+    // Verify 24 kHz (60-minute long-form sample rate) encodes cleanly to MPEG-2 MP3 (<= 160 kbps) without lamejs error
+    const seg24k = makeSine(260, 1.0, 24000, 0.35);
+    const mp3_24k = await encodeMp3Blob({
+      sampleRate: 24000,
+      channels: [seg24k],
+      length: seg24k.length,
+      duration: 1.0,
+    });
+    expect(mp3_24k.type).toBe('audio/mpeg');
+    expect(mp3_24k.size).toBeGreaterThan(4000);
   }, 20000);
 });

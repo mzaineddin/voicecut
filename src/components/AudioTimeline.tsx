@@ -48,7 +48,7 @@ interface AudioTimelineProps {
 }
 
 const DEFAULT_PIXELS_PER_SECOND = 48;
-const ZOOM_STEPS = [6, 10, 18, 30, 48, 80] as const;
+const ZOOM_STEPS = [3, 6, 10, 18, 30, 48, 80] as const;
 const MIN_CLIP_WIDTH_PX = 20;
 const WAVE_BAR_STEP = 4.5;
 const WAVE_BAR_WIDTH = 2.6;
@@ -56,7 +56,8 @@ const WAVE_HEIGHT_CSS = 58;
 const MAX_SVG_COORD_W = 2400;
 
 function pickAutoZoomPxPerSec(totalSec: number): number {
-  if (totalSec > 1500) return 6; // 25-90+ min (e.g. 40 min = 14,400px -> easy fast swipe!)
+  if (totalSec > 2700) return 3; // 45-90+ min (e.g. 60 min = 10,800px -> effortless swipe!)
+  if (totalSec > 1500) return 6; // 25-45 min
   if (totalSec > 600) return 10; // 10-25 min
   if (totalSec > 180) return 18; // 3-10 min
   return DEFAULT_PIXELS_PER_SECOND; // <= 3 min: classic 48px/s
@@ -548,7 +549,7 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
       }
     };
 
-    const tickStep = pxPerSec >= 30 ? 5 : pxPerSec >= 15 ? 15 : pxPerSec >= 8 ? 30 : 60;
+    const tickStep = pxPerSec >= 30 ? 5 : pxPerSec >= 15 ? 15 : pxPerSec >= 8 ? 30 : pxPerSec >= 5 ? 60 : 120;
     const ticks = useMemo(() => {
       const arr: number[] = [];
       for (let s = 0; s <= rulerMaxSeconds; s += tickStep) arr.push(s);

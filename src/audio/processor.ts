@@ -62,20 +62,21 @@ export async function blobToArrayBuffer(blob: Blob): Promise<ArrayBuffer> {
 }
 
 /**
- * Compacts long AudioBuffers (> 60s stereo or > 5 min > 32 kHz) down to a single 1-channel
- * Mono buffer (capped at 32 kHz for > 5 min recordings) so massive native buffers are freed
- * immediately — cuts RAM usage by up to 67% on 40-90 minute iPhone imports!
+ * Compacts long AudioBuffers (> 60s stereo, > 5 min > 32 kHz, or > 30 min > 24 kHz)
+ * down to a single 1-channel Mono buffer so massive native buffers are freed immediately —
+ * keeps even 60-90 minute iPhone audio/video imports safely under Safari's RAM budget!
  */
 function compactDecodedBuffer(decoded: AudioBuffer, fallbackCtx: BaseAudioContext): AudioBuffer {
+  const targetMaxSr = decoded.duration > 1800 ? 24000 : decoded.duration > 300 ? 32000 : decoded.sampleRate;
   const needsMono = decoded.numberOfChannels > 1 && decoded.duration > 60;
-  const needsDownsample = decoded.duration > 300 && decoded.sampleRate > 32000;
+  const needsDownsample = decoded.sampleRate > targetMaxSr;
   if (!needsMono && !needsDownsample) {
     return decoded;
   }
   try {
     const srcLen = decoded.length;
     const srcSr = decoded.sampleRate;
-    const targetSr = needsDownsample ? 32000 : srcSr;
+    const targetSr = needsDownsample ? targetMaxSr : srcSr;
     const numCh = decoded.numberOfChannels;
     const ratio = srcSr / targetSr;
     const targetLen = needsDownsample ? Math.max(1, Math.round(srcLen / ratio)) : srcLen;
@@ -121,13 +122,13 @@ export async function decodeBlobToAudioBuffer(
   blob: Blob,
   audioContext?: AudioContext,
 ): Promise<AudioBuffer> {
-  // For large files (> 4.5 MB, e.g. 10-90 min compressed voice memos or long MP3/M4A files),
-  // decode directly at 32 kHz via OfflineAudioContext so WebKit CoreAudio uses 67% less C++ & JS memory
-  // while keeping full 16 kHz MPEG-1 studio speech clarity!
+  // For large files (> 20 MB: e.g. 45-90 min recordings or long videos), decode at 24 kHz Mono (12 kHz HD speech);
+  // for medium-large files (4.5-20 MB: e.g. 10-40 min voice memos), decode at 32 kHz Mono!
   let decodeCtx: BaseAudioContext;
   if (blob.size > 4.5 * 1024 * 1024 && typeof OfflineAudioContext !== 'undefined') {
+    const targetDecodeRate = blob.size > 20 * 1024 * 1024 ? 24000 : 32000;
     try {
-      decodeCtx = new OfflineAudioContext(1, 1, 32000);
+      decodeCtx = new OfflineAudioContext(1, 1, targetDecodeRate);
     } catch {
       decodeCtx = audioContext ?? getSharedAudioContext();
     }
@@ -137,7 +138,7 @@ export async function decodeBlobToAudioBuffer(
 
   const arrayBuffer = await blobToArrayBuffer(blob);
   const sizeMb = arrayBuffer.byteLength / (1024 * 1024);
-  const timeoutMs = Math.max(25000, Math.min(240000, 25000 + Math.round(sizeMb * 3500)));
+  const timeoutMs = Math.max(25000, Math.min(360000, 25000 + Math.round(sizeMb * 3500)));
 
   return new Promise<AudioBuffer>((resolve, reject) => {
     let settled = false;

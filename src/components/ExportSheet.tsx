@@ -242,7 +242,7 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
     }
     setExportProgress(null);
     let res: ExportResult;
-    if (totalDuration > 180 && (format === 'mp3' || format === 'wav')) {
+    if (totalDuration > 180) {
       res = await exportLongTimelineStreaming(
         clips,
         bufferCache,
@@ -257,9 +257,6 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
       res = await exportPCMToFormat(pcm, effectiveName, format, (pct) => {
         setExportProgress(pct);
       });
-      if (pcm.duration > 600) {
-        cachedPcmRef.current = null;
-      }
     }
     lastResultRef.current = res;
     return res;

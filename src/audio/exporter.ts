@@ -104,8 +104,9 @@ export async function encodeMp3Blob(
 ): Promise<Blob> {
   const { Mp3Encoder } = await import('@breezystack/lamejs');
   const numChannels = Math.min(2, pcm.channels.length);
-  // Use 192 kbps for long >15 min speech recordings (keeps 40-min MP3 compact ~57 MB) and 256 kbps for short clips
-  const targetKbps = kbps ?? (pcm.duration > 900 ? 192 : 256);
+  // MPEG-2 Layer III (< 32 kHz, e.g. 24 kHz) max bitrate is 160 kbps; MPEG-1 (>= 32 kHz) supports 192/256 kbps!
+  const rawKbps = kbps ?? (pcm.duration > 900 ? 192 : 256);
+  const targetKbps = pcm.sampleRate < 32000 ? Math.min(rawKbps, 160) : rawKbps;
   const encoder = new Mp3Encoder(numChannels, pcm.sampleRate, targetKbps);
   const chunkSize = 1152;
   const mp3Chunks: BlobPart[] = [];
@@ -478,9 +479,9 @@ export async function exportPCMToFormat(
 }
 
 /**
- * Memory-safe 60-second streaming exporter for long recordings (> 3 min, e.g. 40-90 min).
- * Processes & encodes one 60-second window at a time (< 8 MB Float32 peak working RAM!)
- * directly into a continuous MP3 or WAV file with smooth live percentage progress.
+ * Memory-safe 60-second streaming exporter for long recordings (> 3 min, e.g. 40-90+ min).
+ * Processes & encodes one 60-second window at a time (< 10 MB Float32 peak working RAM!)
+ * directly into a continuous MP3, WAV, M4A, or MP4 file with smooth live percentage progress.
  */
 export async function exportLongTimelineStreaming(
   clips: AudioClip[],
@@ -488,7 +489,7 @@ export async function exportLongTimelineStreaming(
   settings: Partial<AudioEnhancementSettings> | undefined,
   music: BackgroundMusic | null | undefined,
   projectName: string,
-  format: 'mp3' | 'wav',
+  format: ExportFormat,
   onProgress?: (percent: number) => void,
 ): Promise<ExportResult> {
   const totalDuration = clips.reduce((sum, c) => sum + getClipTimelineSpan(c), 0);
@@ -501,7 +502,7 @@ export async function exportLongTimelineStreaming(
 
   if (format === 'mp3') {
     const { Mp3Encoder } = await import('@breezystack/lamejs');
-    const targetKbps = totalDuration > 900 ? 192 : 256;
+    const rawKbps = totalDuration > 900 ? 192 : 256;
     let encoder: InstanceType<typeof Mp3Encoder> | null = null;
     const mp3Chunks: BlobPart[] = [];
     const chunkSize = 1152;
@@ -521,6 +522,7 @@ export async function exportLongTimelineStreaming(
       if (pcm.length === 0) continue;
 
       if (!encoder) {
+        const targetKbps = pcm.sampleRate < 32000 ? Math.min(rawKbps, 160) : rawKbps;
         encoder = new Mp3Encoder(1, pcm.sampleRate, targetKbps);
       }
       const src = pcm.channels[0];
@@ -562,6 +564,189 @@ export async function exportLongTimelineStreaming(
       filename: sanitizeFilename(projectName, 'mp3'),
       mimeType: 'audio/mpeg',
       format: 'mp3',
+    };
+  }
+
+  if (format === 'm4a' || format === 'mp4') {
+    const isVideo = format === 'mp4';
+    if (
+      typeof AudioEncoder === 'undefined' ||
+      typeof AudioData === 'undefined' ||
+      (isVideo && (typeof VideoEncoder === 'undefined' || typeof VideoFrame === 'undefined'))
+    ) {
+      throw new Error(
+        isVideo
+          ? 'MP4-Video-Export (WebCodecs) wird von diesem Browser nicht unterstützt. Bitte nutze MP3 oder WAV.'
+          : 'M4A-Export (WebCodecs) wird von diesem Browser nicht unterstützt. Bitte nutze MP3 oder WAV.',
+      );
+    }
+
+    const firstPcm = await mergeTimelineWindowToPCM(
+      clips,
+      0,
+      Math.min(windowSec, totalDuration),
+      bufferCache,
+      settings,
+      32000,
+      music,
+    );
+    if (firstPcm.length === 0) {
+      throw new Error('Keine Audiodaten zum Exportieren vorhanden.');
+    }
+
+    let sampleRate = firstPcm.sampleRate;
+    let chosenBitrate = 128000;
+    let support = await AudioEncoder.isConfigSupported({
+      codec: 'mp4a.40.2',
+      sampleRate,
+      numberOfChannels: 1,
+      bitrate: chosenBitrate,
+    });
+    if (!support.supported && sampleRate !== 44100) {
+      sampleRate = 44100;
+      support = await AudioEncoder.isConfigSupported({
+        codec: 'mp4a.40.2',
+        sampleRate,
+        numberOfChannels: 1,
+        bitrate: chosenBitrate,
+      });
+    }
+    if (!support.supported) {
+      throw new Error('AAC-Kodierung wird von diesem Browser nicht unterstützt. Bitte nutze MP3 oder WAV.');
+    }
+
+    const { Muxer, ArrayBufferTarget } = await import('mp4-muxer');
+    const target = new ArrayBufferTarget();
+    const width = 720;
+    const height = 1280;
+    const fps = 1; // 1 fps black frame for long videos keeps encoding blazingly fast & tiny!
+    const muxer = new Muxer({
+      target,
+      ...(isVideo ? { video: { codec: 'avc' as const, width, height } } : {}),
+      audio: { codec: 'aac', numberOfChannels: 1, sampleRate },
+      fastStart: 'in-memory',
+    });
+
+    let encodeError: Error | null = null;
+    const audioEncoder = new AudioEncoder({
+      output: (chunk, meta) => muxer.addAudioChunk(chunk, meta),
+      error: (err) => {
+        encodeError = err instanceof Error ? err : new Error(String(err));
+      },
+    });
+    audioEncoder.configure({
+      codec: 'mp4a.40.2',
+      sampleRate,
+      numberOfChannels: 1,
+      bitrate: chosenBitrate,
+    });
+
+    let videoEncoder: VideoEncoder | null = null;
+    if (isVideo) {
+      videoEncoder = new VideoEncoder({
+        output: (chunk, meta) => muxer.addVideoChunk(chunk, meta),
+        error: (err) => {
+          encodeError = err instanceof Error ? err : new Error(String(err));
+        },
+      });
+      videoEncoder.configure({
+        codec: 'avc1.42001f',
+        width,
+        height,
+        bitrate: 180000,
+        framerate: fps,
+      });
+    }
+
+    let encodedFramesTotal = 0;
+    const feedAudioPcm = async (pcm: PCMData) => {
+      const ch =
+        pcm.sampleRate === sampleRate
+          ? pcm.channels[0]
+          : resampleLinear(pcm.channels[0], pcm.sampleRate, sampleRate);
+      const frameChunkSize = 4096;
+      for (let off = 0; off < ch.length; off += frameChunkSize) {
+        if (encodeError) throw encodeError;
+        const frames = Math.min(frameChunkSize, ch.length - off);
+        const data = new Float32Array(frames);
+        data.set(ch.subarray(off, off + frames));
+        const audioData = new AudioData({
+          format: 'f32-planar',
+          sampleRate,
+          numberOfFrames: frames,
+          numberOfChannels: 1,
+          timestamp: Math.round((encodedFramesTotal / sampleRate) * 1_000_000),
+          data,
+        });
+        audioEncoder.encode(audioData);
+        audioData.close();
+        encodedFramesTotal += frames;
+        if (audioEncoder.encodeQueueSize > 16) {
+          await new Promise((r) => setTimeout(r, 4));
+        }
+      }
+    };
+
+    await feedAudioPcm(firstPcm);
+    onProgress?.(Math.min(95, Math.round((Math.min(windowSec, totalDuration) / totalDuration) * 90)));
+
+    for (let t = windowSec; t < totalDuration - 0.005; t += windowSec) {
+      const span = Math.min(windowSec, totalDuration - t);
+      const pcm = await mergeTimelineWindowToPCM(
+        clips,
+        t,
+        span,
+        bufferCache,
+        settings,
+        32000,
+        music,
+      );
+      if (pcm.length > 0) {
+        await feedAudioPcm(pcm);
+      }
+      onProgress?.(Math.min(95, Math.round(((t + span) / totalDuration) * 90)));
+      await new Promise((r) => setTimeout(r, 0));
+    }
+
+    if (videoEncoder) {
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx2d = canvas.getContext('2d');
+      if (ctx2d) {
+        ctx2d.fillStyle = '#000000';
+        ctx2d.fillRect(0, 0, width, height);
+      }
+      const actualDuration = encodedFramesTotal / sampleRate;
+      const totalVFrames = Math.max(2, Math.ceil(actualDuration * fps) + 1);
+      const frameDurUs = Math.round(1_000_000 / fps);
+      for (let f = 0; f < totalVFrames; f++) {
+        if (encodeError) throw encodeError;
+        const frame = new VideoFrame(canvas, {
+          timestamp: f * frameDurUs,
+          duration: frameDurUs,
+        });
+        videoEncoder.encode(frame, { keyFrame: f % 5 === 0 });
+        frame.close();
+        if (videoEncoder.encodeQueueSize > 12) {
+          await new Promise((r) => setTimeout(r, 4));
+        }
+      }
+      await Promise.all([videoEncoder.flush(), audioEncoder.flush()]);
+      videoEncoder.close();
+    } else {
+      await audioEncoder.flush();
+    }
+    audioEncoder.close();
+    if (encodeError) throw encodeError;
+
+    muxer.finalize();
+    onProgress?.(100);
+    return {
+      blob: new Blob([target.buffer], { type: isVideo ? 'video/mp4' : 'audio/mp4' }),
+      filename: sanitizeFilename(projectName, format),
+      mimeType: isVideo ? 'video/mp4' : 'audio/mp4',
+      format,
     };
   }
 
