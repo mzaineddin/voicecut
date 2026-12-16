@@ -193,10 +193,11 @@ function fftRadix2(re: Float32Array, im: Float32Array, inverse = false): void {
 // need to be held in memory, even for long recordings.
 export function removeAmbientNoise(samples: Float32Array, sampleRate: number): Float32Array {
   if (samples.length < 1024) return samples;
-  // 4th-order (24 dB/oct) 85 Hz movement & handling-rumble high-pass: kills fabric/hand movement thumps
-  // while keeping voices, whispers, kisses, and breaths (115 Hz–12 kHz) completely natural!
-  const hp = applyBiquad(samples, makeHighPass(85, 0.541, sampleRate));
-  applyBiquadInPlace(hp, makeHighPass(85, 1.307, sampleRate));
+  // Stage 1: 4th-order (24 dB/oct) 95 Hz Butterworth high-pass filter.
+  // Strongly removes fabric/hand/bed movement rumble & low-end thumps (< 95 Hz)
+  // while preserving 115 Hz+ deep voices AND all soft whispers, kisses, sighs, and breaths!
+  const hp = applyBiquad(samples, makeHighPass(95, 0.541, sampleRate));
+  applyBiquadInPlace(hp, makeHighPass(95, 1.307, sampleRate));
   const size = 512;
   const hop = size / 2;
   const power = new Float32Array(Math.floor((hp.length - size) / hop) + 1);
@@ -231,18 +232,24 @@ export function removeAmbientNoise(samples: Float32Array, sampleRate: number): F
     count++;
   }
   if (!count) return hp;
-  for (let b = 0; b <= hop; b++) noise[b] *= 1.65 / count;
+  for (let b = 0; b <= hop; b++) noise[b] *= 1.75 / count;
 
   const out = new Float32Array(hp.length);
   const gain = new Float32Array(hop + 1).fill(1);
-  // Sine windows squared sum to one with 50% overlap. Pad both boundaries
-  // so partial frames cannot cause spikes at the beginning or end of a word.
+  const binHz = sampleRate / size;
+  // Stage 2: Frequency-aware Wiener spectral subtraction (NO hard noise gate!).
+  // Removes steady room hiss & low-frequency movement rumble cleanly while keeping soft
+  // vocal details (whispers, kisses, sighs, breaths) completely intact and stutter-free!
   for (let start = -hop; start < hp.length; start += hop) {
     analyze(start);
     for (let b = 0; b <= hop; b++) {
+      const freq = b * binHz;
+      // Stronger attenuation in low rumble (< 160 Hz) and high hiss (> 7.5 kHz);
+      // gentler floor (0.20) in the intimate vocal/detail band (160 Hz..7.5 kHz) so soft sounds NEVER vanish!
+      const minGain = freq < 160 || freq > 7500 ? 0.08 : 0.20;
       const energy = re[b] ** 2 + im[b] ** 2;
-      const target = Math.max(0.10, energy / (energy + noise[b] + 1e-12));
-      gain[b] += (target - gain[b]) * (target > gain[b] ? 0.85 : 0.45);
+      const target = Math.max(minGain, energy / (energy + noise[b] + 1e-12));
+      gain[b] += (target - gain[b]) * (target > gain[b] ? 0.85 : 0.40);
       re[b] *= gain[b];
       im[b] *= gain[b];
       if (b > 0 && b < hop) {
@@ -253,39 +260,6 @@ export function removeAmbientNoise(samples: Float32Array, sampleRate: number): F
     fftRadix2(re, im, true);
     for (let i = Math.max(0, -start); i < size && start + i < out.length; i++) {
       out[start + i] += re[i] * win[i];
-    }
-  }
-
-  // Stage 3: Soft Adaptive Voice-Activity Expander (kills residual room hiss & movement rustle between words)
-  const gateWin = Math.max(64, Math.floor(sampleRate * 0.01));
-  const gateFrames = Math.ceil(out.length / gateWin);
-  const gateRms = new Float32Array(gateFrames);
-  for (let f = 0; f < gateFrames; f++) {
-    const s = f * gateWin;
-    const e = Math.min(out.length, s + gateWin);
-    let sq = 0;
-    for (let i = s; i < e; i++) sq += out[i] * out[i];
-    gateRms[f] = Math.sqrt(sq / (e - s));
-  }
-  const sortedRms = Float32Array.from(gateRms).sort();
-  const floorRms = sortedRms[Math.floor(gateFrames * 0.15)] ?? 0;
-  const speechRms = sortedRms[Math.floor(gateFrames * 0.9)] ?? 0;
-
-  if (speechRms > floorRms * 2.2 && speechRms > 0.004) {
-    // Preserve soft vocal details (whispers, breaths, kisses) while gently ducking steady room hiss
-    const gateThresh = Math.max(floorRms * 1.5, speechRms * 0.02);
-    const attCoeff = Math.exp(-1 / (sampleRate * 0.006)); // 6ms instant open on soft sounds
-    const relCoeff = Math.exp(-1 / (sampleRate * 0.22)); // 220ms smooth close
-    let gEnv = 1.0;
-
-    for (let i = 0; i < out.length; i++) {
-      const fIdx = Math.min(gateFrames - 1, Math.floor(i / gateWin));
-      const targetG = Math.max(gateRms[fIdx], gateRms[fIdx + 1] ?? 0) >= gateThresh ? 1.0 : 0.18;
-      gEnv =
-        targetG > gEnv
-          ? attCoeff * gEnv + (1 - attCoeff) * targetG
-          : relCoeff * gEnv + (1 - relCoeff) * targetG;
-      out[i] *= gEnv;
     }
   }
 
@@ -731,12 +705,12 @@ export function applyVoicePreset(
 ): Float32Array {
   if (samples.length === 0) return samples;
 
-  const blockThreshold = Math.round(sampleRate * 24);
+  const blockThreshold = Math.round(sampleRate * 96);
   if (samples.length <= blockThreshold) {
     return applyVoicePresetBlock(samples, sampleRate, preset, fineTune);
   }
 
-  const blockLen = Math.round(sampleRate * 16);
+  const blockLen = Math.round(sampleRate * 48);
   const overlap = Math.min(Math.round(sampleRate * 0.04), Math.floor(blockLen / 4));
   const out = new Float32Array(samples.length);
   let pos = 0;

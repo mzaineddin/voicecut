@@ -8,7 +8,7 @@ import {
 import { getAudioContextConstructor } from './capabilities';
 import { decodeBlobToAudioBuffer, toMixTime, toTimelineTime, type SilenceCut } from './processor';
 import { mergeClipsToPCM, mergeTimelineWindowToPCM } from './render';
-import { encodeWavBlob } from './exporter';
+import { encodeWavBlob, encodeWavBlobAsync } from './exporter';
 import { setIOSAudioSession } from '../utils/device';
 
 export interface PlayerCallbacks {
@@ -449,7 +449,10 @@ export class TimelinePlayer {
       if (sessionId !== this.playSessionId || controller.signal.aborted || pcm.length === 0) {
         return null;
       }
-      const wavBlob = encodeWavBlob(pcm);
+      const wavBlob = await encodeWavBlobAsync(pcm);
+      if (sessionId !== this.playSessionId || controller.signal.aborted) {
+        return null;
+      }
       return {
         start: chunkStart,
         end: chunkEnd,
@@ -480,7 +483,10 @@ export class TimelinePlayer {
       let preloadedNext: StreamChunk | null = null;
 
       if (hasMore) {
-        nextChunkPromise = renderChunk(chunk.end)
+        // Wait 600ms after playback starts before pre-rendering the next 90s chunk so the
+        // initial audio start & UI frames are 100% silky-smooth on iPhone!
+        nextChunkPromise = new Promise<void>((r) => setTimeout(r, 600))
+          .then(() => renderChunk(chunk.end))
           .then((res) => {
             if (sessionId !== this.playSessionId || controller.signal.aborted) {
               if (res) URL.revokeObjectURL(res.url);

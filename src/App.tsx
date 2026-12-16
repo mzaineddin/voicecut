@@ -475,12 +475,15 @@ export default function App() {
     recorderRef.current = recorder;
     wakeLockRef.current = new ScreenWakeLock();
 
+    let lastTimerPaintAt = 0;
     const player = new TimelinePlayer({
       onTimeUpdate: (t) => {
-        // Direct 60fps DOM scroll & timer text update — ZERO React state re-renders!
+        // Direct 60fps DOM scroll & throttled (~20fps) timer text update — ZERO React state re-renders!
         livePlayheadRef.current = t;
         timelineRef.current?.syncPlayheadPosition(t);
-        if (timerElRef.current) {
+        const now = performance.now();
+        if (timerElRef.current && now - lastTimerPaintAt >= 50) {
+          lastTimerPaintAt = now;
           timerElRef.current.textContent = formatTimeCentis(t);
         }
       },

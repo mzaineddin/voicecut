@@ -93,6 +93,70 @@ export function encodeWavBlob(pcm: PCMData): Blob {
 }
 
 /**
+ * Non-blocking async variant of `encodeWavBlob` that yields every 256k frames (~8-10s of audio)
+ * so background chunk preloading on iPhone Safari NEVER blocks the UI/audio thread!
+ */
+export async function encodeWavBlobAsync(pcm: PCMData): Promise<Blob> {
+  if (pcm.length <= 262_144) return encodeWavBlob(pcm);
+
+  const numChannels = pcm.channels.length;
+  const sampleRate = pcm.sampleRate;
+  const blockAlign = numChannels * 2;
+  const byteRate = sampleRate * blockAlign;
+  const dataSize = pcm.length * blockAlign;
+
+  const header = new ArrayBuffer(44);
+  const view = new DataView(header);
+  const writeStr = (offset: number, str: string) => {
+    for (let i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i));
+  };
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + dataSize, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, numChannels, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, byteRate, true);
+  view.setUint16(32, blockAlign, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, dataSize, true);
+
+  const parts: BlobPart[] = [header];
+  const framesPerChunk = 262_144;
+  const ch0 = pcm.channels[0];
+
+  for (let start = 0; start < pcm.length; start += framesPerChunk) {
+    const count = Math.min(framesPerChunk, pcm.length - start);
+    if (numChannels === 1) {
+      const chunk = new Int16Array(count);
+      for (let i = 0; i < count; i++) {
+        const s = ch0[start + i];
+        const clamped = s <= -1 ? -1 : s >= 1 ? 1 : s;
+        chunk[i] = clamped < 0 ? Math.round(clamped * 0x8000) : Math.round(clamped * 0x7fff);
+      }
+      parts.push(chunk);
+    } else {
+      const chunk = new Int16Array(count * numChannels);
+      let idx = 0;
+      for (let i = 0; i < count; i++) {
+        for (let ch = 0; ch < numChannels; ch++) {
+          const s = pcm.channels[ch][start + i];
+          const clamped = s <= -1 ? -1 : s >= 1 ? 1 : s;
+          chunk[idx++] = clamped < 0 ? Math.round(clamped * 0x8000) : Math.round(clamped * 0x7fff);
+        }
+      }
+      parts.push(chunk);
+    }
+    await new Promise((r) => setTimeout(r, 0));
+  }
+
+  return new Blob(parts, { type: 'audio/wav' });
+}
+
+/**
  * Encodes PCMData into a studio-quality MP3 Blob fully client-side using @breezystack/lamejs.
  * Streams 1152-sample Int16 frames on the fly (0 MB extra RAM!) and yields periodically so
  * even 40-60 minute exports stay responsive with live percentage progress on iPhone Safari!

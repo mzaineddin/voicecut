@@ -391,8 +391,8 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
         syncPlayheadPosition(timeSeconds: number) {
           const el = scrollRef.current;
           if (!el) return;
-          const targetScroll = Math.max(0, timeToX(timeSeconds));
-          if (Math.abs(el.scrollLeft - targetScroll) < 0.5) return;
+          const targetScroll = Math.max(0, Math.round(timeToX(timeSeconds)));
+          if (Math.abs(el.scrollLeft - targetScroll) < 1) return;
           ignoreScrollUntilRef.current = performance.now() + 180;
           lastProgrammaticTargetRef.current = targetScroll;
           el.scrollLeft = targetScroll;

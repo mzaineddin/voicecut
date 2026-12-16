@@ -451,9 +451,9 @@ export function normalizeLoudness(samples: Float32Array, sampleRate = 44100): Fl
   const baseGain = Math.min(8.0, targetKRms / kRms);
 
   const out = new Float32Array(samples.length);
-  const envAtt = Math.exp(-1 / (sampleRate * 0.045));
-  const envRel = Math.exp(-1 / (sampleRate * 0.32));
-  const noiseFloor = Math.max(0.004, kRms * baseGain * 0.06);
+  const envAtt = Math.exp(-1 / (sampleRate * 0.035));
+  const envRel = Math.exp(-1 / (sampleRate * 0.28));
+  const noiseFloor = Math.max(0.0025, kRms * baseGain * 0.03);
   let localEnv = kRms * baseGain;
 
   for (let i = 0; i < samples.length; i++) {
@@ -464,14 +464,14 @@ export function normalizeLoudness(samples: Float32Array, sampleRate = 44100): Fl
         ? envAtt * localEnv + (1 - envAtt) * absX
         : envRel * localEnv + (1 - envRel) * absX;
 
-    // Gentle upward lift (up to +7 dB / 2.25x) for soft vocal details above the room floor,
-    // without boosting pure silence/background hiss!
+    // Smooth upward lift (up to +10 dB / 3.1x) for soft vocal details (whispers, kisses, sighs)
+    // while keeping loud bursts smoothly controlled under -1 dBFS!
     let dynGain = 1.0;
-    if (localEnv > noiseFloor && localEnv < 0.16) {
-      const ratio = 0.16 / localEnv;
-      dynGain = Math.min(2.25, Math.pow(ratio, 0.45));
+    if (localEnv > noiseFloor && localEnv < 0.20) {
+      const ratio = 0.20 / localEnv;
+      dynGain = Math.min(3.1, Math.pow(ratio, 0.52));
     } else if (localEnv > 0.42) {
-      dynGain = Math.max(0.65, Math.pow(0.42 / localEnv, 0.35));
+      dynGain = Math.max(0.62, Math.pow(0.42 / localEnv, 0.35));
     }
 
     const boosted = x * dynGain;
