@@ -13,7 +13,9 @@ import {
 } from './processor';
 import { applyStudioEcho, applyVoicePreset } from './voiceStudio';
 import { applySoundTouch } from './soundtouch';
-import { encodeMp3Blob, encodeWavBlob } from './exporter';
+import { encodeMp3Blob, encodeWavBlob, exportLongTimelineStreaming } from './exporter';
+import { mergeTimelineWindowToPCM, sliceTimelineWindow } from './render';
+import type { AudioClip } from '../types';
 import {
   deriveTitleFromScript,
   estimateSpeakingDuration,
@@ -393,4 +395,111 @@ describe('VoiceCut Audio Processor & Exporter', () => {
     });
     expect(wavBlob.size).toBe(44 + samples.length * 2);
   });
+
+  it('processes >24s buffers in crossfaded blocks with Studio Pro without clipping or NaNs', () => {
+    const sr = 16000;
+    const voice = makeSine(185, 30, sr, 0.3);
+    const out = applyVoicePreset(voice, sr, 'studio', { warmth: 35, clarity: 15, echo: 0 });
+    expect(out.length).toBe(voice.length);
+    let maxAbs = 0;
+    let allFinite = true;
+    for (let i = 0; i < out.length; i++) {
+      if (!Number.isFinite(out[i])) allFinite = false;
+      const a = Math.abs(out[i]);
+      if (a > maxAbs) maxAbs = a;
+    }
+    expect(allFinite).toBe(true);
+    expect(maxAbs).toBeGreaterThan(0.15);
+    expect(maxAbs).toBeLessThanOrEqual(0.95);
+  });
+
+  it('slices 40-minute timelines into 30s playback windows with Rauschfilter + Studio Pro and streams multi-minute exports', async () => {
+    const sr = 16000;
+    const makeFakeAudioBuffer = (data: Float32Array, rate: number) =>
+      ({
+        sampleRate: rate,
+        length: data.length,
+        duration: data.length / rate,
+        numberOfChannels: 1,
+        getChannelData: () => data,
+      }) as unknown as AudioBuffer;
+
+    // Simulate a 40-minute clip in cache (2400s @ 16 kHz for fast unit test) with noise + speech
+    const longSamples = new Float32Array(sr * 2400);
+    for (let i = 0; i < sr * 35; i++) {
+      const noise = ((i * 1103515245) % 1000) / 100000;
+      const speech = i >= sr * 5 ? 0.28 * Math.sin((2 * Math.PI * 220 * i) / sr) : 0;
+      longSamples[sr * 600 + i] = noise + speech; // minute 10:00..10:35
+    }
+    const longClip: AudioClip = {
+      id: 'clip-40m',
+      projectId: 'proj-1',
+      blob: new Blob([], { type: 'audio/mp4' }),
+      mimeType: 'audio/mp4',
+      duration: 2400,
+      trimStart: 0,
+      trimEnd: 2400,
+      peaks: [0.5],
+      createdAt: 1,
+    };
+    const cache = new Map<string, AudioBuffer>([
+      [longClip.id, makeFakeAudioBuffer(longSamples, sr)],
+    ]);
+
+    // Verify exact slicing at minute 10:00..10:30
+    const sliced = sliceTimelineWindow([longClip], 600, 30);
+    expect(sliced).toHaveLength(1);
+    expect(sliced[0].trimStart).toBeCloseTo(600, 3);
+    expect(sliced[0].trimEnd).toBeCloseTo(630, 3);
+
+    // Exact user crash scenario: 40-minute clip + Rauschfilter + Studio Pro in 30s playback window
+    const winPcm = await mergeTimelineWindowToPCM(
+      [longClip],
+      600,
+      30,
+      cache,
+      { noiseReduction: true, voicePreset: 'studio' },
+      32000,
+    );
+    expect(winPcm.duration).toBeCloseTo(30, 1);
+    let peak = 0;
+    let allFinite = true;
+    for (let i = 0; i < winPcm.length; i++) {
+      if (!Number.isFinite(winPcm.channels[0][i])) allFinite = false;
+      const a = Math.abs(winPcm.channels[0][i]);
+      if (a > peak) peak = a;
+    }
+    expect(allFinite).toBe(true);
+    expect(peak).toBeGreaterThan(0.15);
+    expect(peak).toBeLessThanOrEqual(0.95);
+
+    // Verify 60s streaming WAV + MP3 export on a 130-second clip (3 streaming windows!)
+    const shortClip: AudioClip = { ...longClip, id: 'clip-130s', duration: 130, trimEnd: 130 };
+    const samples130 = makeSine(240, 130, sr, 0.3);
+    const cache130 = new Map<string, AudioBuffer>([
+      [shortClip.id, makeFakeAudioBuffer(samples130, sr)],
+    ]);
+
+    const wavRes = await exportLongTimelineStreaming(
+      [shortClip],
+      cache130,
+      { voicePreset: 'studio' },
+      null,
+      'Test40Min',
+      'wav',
+    );
+    expect(wavRes.blob.type).toBe('audio/wav');
+    expect(wavRes.blob.size).toBeGreaterThan(44 + 130 * 32000 * 1.9);
+
+    const mp3Res = await exportLongTimelineStreaming(
+      [shortClip],
+      cache130,
+      { voicePreset: 'studio' },
+      null,
+      'Test40Min',
+      'mp3',
+    );
+    expect(mp3Res.blob.type).toBe('audio/mpeg');
+    expect(mp3Res.blob.size).toBeGreaterThan(100_000);
+  }, 20000);
 });

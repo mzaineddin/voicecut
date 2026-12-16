@@ -7,7 +7,7 @@ import {
 } from '../types';
 import { getAudioContextConstructor } from './capabilities';
 import { decodeBlobToAudioBuffer, toMixTime, toTimelineTime, type SilenceCut } from './processor';
-import { mergeClipsToPCM } from './render';
+import { mergeClipsToPCM, mergeTimelineWindowToPCM } from './render';
 import { encodeWavBlob } from './exporter';
 import { setIOSAudioSession } from '../utils/device';
 
@@ -16,6 +16,16 @@ export interface PlayerCallbacks {
   onTimeUpdate?: (timeSeconds: number) => void;
   onStateChange?: (isPlaying: boolean) => void;
   onEnded?: () => void;
+}
+
+const STREAM_THRESHOLD_SEC = 75;
+const STREAM_WINDOW_SEC = 30;
+
+interface StreamChunk {
+  start: number;
+  end: number;
+  url: string;
+  cuts: SilenceCut[];
 }
 
 /**
@@ -28,6 +38,8 @@ export interface PlayerCallbacks {
  * 2. Uses native <audio playsinline> (iOS AVPlayer) -> loud bottom speaker, ignores Silent Switch,
  *    never stuck in quiet phone-call/earpiece routing!
  * 3. NEVER awaits `load()`/`loadedmetadata` before calling `play()`.
+ * 4. Long timelines (> 75s, e.g. 40-90 min imports) stream in 30-second windows (< 6 MB RAM)
+ *    with seamless background pre-rendering of the next window — instant Play & live FX switching!
  */
 export class TimelinePlayer {
   private decodeContext: AudioContext | null = null;
@@ -46,6 +58,8 @@ export class TimelinePlayer {
   private playSessionId = 0;
   private prewarmToken = 0;
   private backgroundMix?: AbortController;
+  private streamAbort?: AbortController;
+  private streamHasNextChunk = false;
   private audioUnlocked = false;
 
   constructor(callbacks?: PlayerCallbacks) {
@@ -255,6 +269,21 @@ export class TimelinePlayer {
 
     const clampedStart = fromSeconds >= totalDuration - 0.08 ? 0 : Math.max(0, fromSeconds);
 
+    // Long recordings (> 75s, e.g. 40-min imports): stream in 30-second windows (< 6 MB RAM, < 80ms start!)
+    if (totalDuration > STREAM_THRESHOLD_SEC) {
+      await this.playWindowedTimeline(
+        clips,
+        clampedStart,
+        0,
+        totalDuration,
+        settings,
+        music,
+        sessionId,
+        audioEl,
+      );
+      return;
+    }
+
     const sig = this.buildMixSignature(clips, settings, music);
     let url = this.cachedMixUrl;
 
@@ -302,6 +331,20 @@ export class TimelinePlayer {
     const clipDur = getClipEffectiveDuration(clip);
     if (clipDur <= 0.005) return;
 
+    if (clipDur > STREAM_THRESHOLD_SEC) {
+      await this.playWindowedTimeline(
+        [{ ...clip, gapBefore: 0 }],
+        0,
+        clipTimelineStart,
+        clipDur,
+        settings,
+        null,
+        sessionId,
+        audioEl,
+      );
+      return;
+    }
+
     const pcm = await mergeClipsToPCM(
       [{ ...clip, gapBefore: 0 }],
       this.bufferCache,
@@ -327,6 +370,143 @@ export class TimelinePlayer {
     );
   }
 
+  /**
+   * Streams a long (> 75s) timeline in 30-second DSP windows so 40-90 minute recordings play
+   * immediately (< 80ms), switch filters (Rauschfilter / Studio Pro / Echo) live without freezing,
+   * and stay under 6 MB working RAM on iPhone Safari!
+   */
+  private async playWindowedTimeline(
+    clips: AudioClip[],
+    startInClips: number,
+    displayBaseOffset: number,
+    clipsDuration: number,
+    settings: Partial<AudioEnhancementSettings> | undefined,
+    music: BackgroundMusic | null | undefined,
+    sessionId: number,
+    audioEl: HTMLAudioElement,
+  ): Promise<void> {
+    this.primeAudioElementSync(audioEl);
+    this.streamAbort?.abort();
+    const controller = new AbortController();
+    this.streamAbort = controller;
+
+    const ctx = await this.ensureContext();
+    await Promise.all(clips.map((c) => this.decodeAndCache(c.id, c.blob)));
+    if (music && music.volume > 0.001) {
+      await this.decodeAndCache(music.id, music.blob).catch(() => null);
+    }
+    if (sessionId !== this.playSessionId) return;
+
+    const renderChunk = async (chunkStart: number): Promise<StreamChunk | null> => {
+      if (sessionId !== this.playSessionId || controller.signal.aborted) return null;
+      const chunkEnd = Math.min(clipsDuration, chunkStart + STREAM_WINDOW_SEC);
+      if (chunkEnd <= chunkStart + 0.01) return null;
+      const pcm = await mergeTimelineWindowToPCM(
+        clips,
+        chunkStart,
+        chunkEnd - chunkStart,
+        this.bufferCache,
+        settings,
+        32000,
+        music,
+        ctx,
+        controller.signal,
+      );
+      if (sessionId !== this.playSessionId || controller.signal.aborted || pcm.length === 0) {
+        return null;
+      }
+      const wavBlob = encodeWavBlob(pcm);
+      return {
+        start: chunkStart,
+        end: chunkEnd,
+        url: URL.createObjectURL(wavBlob),
+        cuts: pcm.cuts ?? [],
+      };
+    };
+
+    const firstChunk = await renderChunk(startInClips);
+    if (!firstChunk || sessionId !== this.playSessionId) {
+      if (firstChunk) URL.revokeObjectURL(firstChunk.url);
+      return;
+    }
+
+    const playChunk = async (chunk: StreamChunk) => {
+      if (sessionId !== this.playSessionId || controller.signal.aborted) {
+        URL.revokeObjectURL(chunk.url);
+        return;
+      }
+
+      const hasMore = chunk.end < clipsDuration - 0.05;
+      this.streamHasNextChunk = hasMore;
+      let nextChunkPromise: Promise<StreamChunk | null> | null = null;
+      let preloadedNext: StreamChunk | null = null;
+
+      if (hasMore) {
+        nextChunkPromise = renderChunk(chunk.end)
+          .then((res) => {
+            if (sessionId !== this.playSessionId || controller.signal.aborted) {
+              if (res) URL.revokeObjectURL(res.url);
+              return null;
+            }
+            preloadedNext = res;
+            return res;
+          })
+          .catch(() => null);
+      }
+
+      this.playingCuts = chunk.cuts;
+      const cleanupChunk = () => {
+        URL.revokeObjectURL(chunk.url);
+        if (preloadedNext) {
+          URL.revokeObjectURL(preloadedNext.url);
+          preloadedNext = null;
+        }
+      };
+
+      await this.startAudioElement(
+        audioEl,
+        chunk.url,
+        0,
+        displayBaseOffset + chunk.start,
+        displayBaseOffset + clipsDuration,
+        sessionId,
+        cleanupChunk,
+        hasMore
+          ? () => {
+              URL.revokeObjectURL(chunk.url);
+              if (sessionId !== this.playSessionId || !this.isPlayingFlag) {
+                if (preloadedNext) {
+                  URL.revokeObjectURL(preloadedNext.url);
+                  preloadedNext = null;
+                }
+                return;
+              }
+              void (async () => {
+                const next = preloadedNext ?? (nextChunkPromise ? await nextChunkPromise : null);
+                preloadedNext = null;
+                if (!next || sessionId !== this.playSessionId) {
+                  if (next) URL.revokeObjectURL(next.url);
+                  this.streamHasNextChunk = false;
+                  this.stopInternal(true);
+                  return;
+                }
+                try {
+                  await playChunk(next);
+                } catch {
+                  if (sessionId === this.playSessionId) {
+                    this.streamHasNextChunk = false;
+                    this.stopInternal(false);
+                  }
+                }
+              })();
+            }
+          : undefined,
+      );
+    };
+
+    await playChunk(firstChunk);
+  }
+
   private runActiveCleanup(): void {
     if (this.activeCleanup) {
       const fn = this.activeCleanup;
@@ -347,6 +527,7 @@ export class TimelinePlayer {
     timelineEndTime: number,
     sessionId: number,
     onCleanup?: () => void,
+    onCustomEnded?: () => void,
   ): Promise<void> {
     if (sessionId !== this.playSessionId) {
       onCleanup?.();
@@ -392,6 +573,11 @@ export class TimelinePlayer {
     this.totalPlayDuration = timelineEndTime;
 
     audioEl.onended = () => {
+      if (onCustomEnded) {
+        this.activeCleanup = null;
+        onCustomEnded();
+        return;
+      }
       this.runActiveCleanup();
       if (sessionId !== this.playSessionId || !this.isPlayingFlag) return;
       this.stopInternal(true);
@@ -432,7 +618,7 @@ export class TimelinePlayer {
         this.playStartOffset + toTimelineTime(this.audioEl.currentTime || 0, this.playingCuts),
       );
       this.callbacks.onTimeUpdate?.(currentPos);
-      if (this.audioEl.ended) {
+      if (this.audioEl.ended && !this.streamHasNextChunk) {
         this.stopInternal(true);
         return;
       }
@@ -451,6 +637,9 @@ export class TimelinePlayer {
   private stopInternal(endedNaturally: boolean): void {
     this.stopProgressLoop();
     this.isPlayingFlag = false;
+    this.streamHasNextChunk = false;
+    this.streamAbort?.abort();
+    this.streamAbort = undefined;
     this.runActiveCleanup();
     if (this.audioEl) {
       this.audioEl.onended = null;

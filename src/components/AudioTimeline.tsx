@@ -53,7 +53,7 @@ const MIN_CLIP_WIDTH_PX = 20;
 const WAVE_BAR_STEP = 4.5;
 const WAVE_BAR_WIDTH = 2.6;
 const WAVE_HEIGHT_CSS = 58;
-const MAX_SVG_COORD_W = 6000;
+const MAX_SVG_COORD_W = 2400;
 
 function pickAutoZoomPxPerSec(totalSec: number): number {
   if (totalSec > 1500) return 6; // 25-90+ min (e.g. 40 min = 14,400px -> easy fast swipe!)
@@ -177,7 +177,7 @@ const ClipBlock = memo<ClipBlockProps>(
               ? 'var(--clip-red-border)'
               : 'var(--clip-teal-border)',
           boxShadow: isSelected ? '0 0 0 2px rgba(240, 50, 75, 0.35)' : 'none',
-          contain: 'layout style paint',
+          contain: widthPx > 1800 ? 'layout style' : 'layout style paint',
         }}
       >
         <span className="pointer-events-none absolute top-1 left-1.5 z-10 flex items-center gap-1 rounded bg-black/30 px-1 py-0.2 text-[10px] font-semibold text-white/90 tabular-nums">
@@ -391,6 +391,7 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
           const el = scrollRef.current;
           if (!el) return;
           const targetScroll = Math.max(0, timeToX(timeSeconds));
+          if (Math.abs(el.scrollLeft - targetScroll) < 0.5) return;
           ignoreScrollUntilRef.current = performance.now() + 180;
           lastProgrammaticTargetRef.current = targetScroll;
           el.scrollLeft = targetScroll;

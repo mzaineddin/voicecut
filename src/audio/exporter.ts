@@ -1,5 +1,12 @@
-import type { ExportFormat } from '../types';
+import {
+  getClipTimelineSpan,
+  type AudioClip,
+  type AudioEnhancementSettings,
+  type BackgroundMusic,
+  type ExportFormat,
+} from '../types';
 import { resampleLinear, type PCMData } from './processor';
+import { mergeTimelineWindowToPCM } from './render';
 import { sanitizeFilename } from '../utils/format';
 
 /**
@@ -467,6 +474,163 @@ export async function exportPCMToFormat(
     filename: sanitizeFilename(projectName, 'm4a'),
     mimeType: 'audio/mp4',
     format,
+  };
+}
+
+/**
+ * Memory-safe 60-second streaming exporter for long recordings (> 3 min, e.g. 40-90 min).
+ * Processes & encodes one 60-second window at a time (< 8 MB Float32 peak working RAM!)
+ * directly into a continuous MP3 or WAV file with smooth live percentage progress.
+ */
+export async function exportLongTimelineStreaming(
+  clips: AudioClip[],
+  bufferCache: Map<string, AudioBuffer>,
+  settings: Partial<AudioEnhancementSettings> | undefined,
+  music: BackgroundMusic | null | undefined,
+  projectName: string,
+  format: 'mp3' | 'wav',
+  onProgress?: (percent: number) => void,
+): Promise<ExportResult> {
+  const totalDuration = clips.reduce((sum, c) => sum + getClipTimelineSpan(c), 0);
+  if (totalDuration <= 0.005 || clips.length === 0) {
+    throw new Error('Keine Audiodaten zum Exportieren vorhanden.');
+  }
+
+  const windowSec = 60;
+  onProgress?.(1);
+
+  if (format === 'mp3') {
+    const { Mp3Encoder } = await import('@breezystack/lamejs');
+    const targetKbps = totalDuration > 900 ? 192 : 256;
+    let encoder: InstanceType<typeof Mp3Encoder> | null = null;
+    const mp3Chunks: BlobPart[] = [];
+    const chunkSize = 1152;
+    const leftBuf = new Int16Array(chunkSize);
+
+    for (let t = 0; t < totalDuration - 0.005; t += windowSec) {
+      const span = Math.min(windowSec, totalDuration - t);
+      const pcm = await mergeTimelineWindowToPCM(
+        clips,
+        t,
+        span,
+        bufferCache,
+        settings,
+        32000,
+        music,
+      );
+      if (pcm.length === 0) continue;
+
+      if (!encoder) {
+        encoder = new Mp3Encoder(1, pcm.sampleRate, targetKbps);
+      }
+      const src = pcm.channels[0];
+      let blocksSinceYield = 0;
+      for (let i = 0; i < src.length; i += chunkSize) {
+        const count = Math.min(chunkSize, src.length - i);
+        for (let j = 0; j < count; j++) {
+          const s = src[i + j];
+          const c = s <= -1 ? -1 : s >= 1 ? 1 : s;
+          leftBuf[j] = c < 0 ? Math.round(c * 0x8000) : Math.round(c * 0x7fff);
+        }
+        const slice = count === chunkSize ? leftBuf : leftBuf.subarray(0, count);
+        const encoded = encoder.encodeBuffer(slice);
+        if (encoded.length > 0) {
+          mp3Chunks.push(new Uint8Array(encoded));
+        }
+        blocksSinceYield++;
+        if (blocksSinceYield >= 320) {
+          blocksSinceYield = 0;
+          const pct = Math.min(99, Math.round(((t + (i / src.length) * span) / totalDuration) * 100));
+          onProgress?.(pct);
+          await new Promise((r) => setTimeout(r, 0));
+        }
+      }
+      onProgress?.(Math.min(99, Math.round(((t + span) / totalDuration) * 100)));
+      await new Promise((r) => setTimeout(r, 0));
+    }
+
+    if (!encoder) {
+      throw new Error('Keine Audiodaten zum Exportieren vorhanden.');
+    }
+    const tail = encoder.flush();
+    if (tail.length > 0) {
+      mp3Chunks.push(new Uint8Array(tail));
+    }
+    onProgress?.(100);
+    return {
+      blob: new Blob(mp3Chunks, { type: 'audio/mpeg' }),
+      filename: sanitizeFilename(projectName, 'mp3'),
+      mimeType: 'audio/mpeg',
+      format: 'mp3',
+    };
+  }
+
+  // Streaming 16-bit Mono WAV
+  const wavDataParts: BlobPart[] = [];
+  let totalSamples = 0;
+  let sampleRate = 32000;
+  const framesPerChunk = 1_048_576;
+
+  for (let t = 0; t < totalDuration - 0.005; t += windowSec) {
+    const span = Math.min(windowSec, totalDuration - t);
+    const pcm = await mergeTimelineWindowToPCM(
+      clips,
+      t,
+      span,
+      bufferCache,
+      settings,
+      32000,
+      music,
+    );
+    if (pcm.length === 0) continue;
+    if (totalSamples === 0) sampleRate = pcm.sampleRate;
+
+    const ch0 = pcm.channels[0];
+    for (let start = 0; start < ch0.length; start += framesPerChunk) {
+      const count = Math.min(framesPerChunk, ch0.length - start);
+      const chunk = new Int16Array(count);
+      for (let i = 0; i < count; i++) {
+        const s = ch0[start + i];
+        const clamped = s <= -1 ? -1 : s >= 1 ? 1 : s;
+        chunk[i] = clamped < 0 ? Math.round(clamped * 0x8000) : Math.round(clamped * 0x7fff);
+      }
+      wavDataParts.push(chunk);
+    }
+    totalSamples += ch0.length;
+    onProgress?.(Math.min(99, Math.round(((t + span) / totalDuration) * 100)));
+    await new Promise((r) => setTimeout(r, 0));
+  }
+
+  if (totalSamples === 0) {
+    throw new Error('Keine Audiodaten zum Exportieren vorhanden.');
+  }
+
+  const dataSize = totalSamples * 2;
+  const header = new ArrayBuffer(44);
+  const view = new DataView(header);
+  const writeStr = (offset: number, str: string) => {
+    for (let i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i));
+  };
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + dataSize, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, dataSize, true);
+
+  onProgress?.(100);
+  return {
+    blob: new Blob([header, ...wavDataParts], { type: 'audio/wav' }),
+    filename: sanitizeFilename(projectName, 'wav'),
+    mimeType: 'audio/wav',
+    format: 'wav',
   };
 }
 

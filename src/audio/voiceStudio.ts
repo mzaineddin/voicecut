@@ -28,6 +28,25 @@ function applyBiquad(samples: Float32Array, c: BiquadCoeffs): Float32Array {
   return out;
 }
 
+function applyBiquadInPlace(buf: Float32Array, c: BiquadCoeffs): Float32Array {
+  let x1 = 0;
+  let x2 = 0;
+  let y1 = 0;
+  let y2 = 0;
+  const { b0, b1, b2, a1, a2 } = c;
+
+  for (let i = 0; i < buf.length; i++) {
+    const x0 = buf[i];
+    const y0 = b0 * x0 + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+    x2 = x1;
+    x1 = x0;
+    y2 = y1;
+    y1 = y0;
+    buf[i] = y0;
+  }
+  return buf;
+}
+
 function makeHighPass(freq: number, q: number, sampleRate: number): BiquadCoeffs {
   const w0 = (2 * Math.PI * Math.min(freq, sampleRate * 0.45)) / sampleRate;
   const cos = Math.cos(w0);
@@ -174,8 +193,10 @@ function fftRadix2(re: Float32Array, im: Float32Array, inverse = false): void {
 // need to be held in memory, even for long recordings.
 export function removeAmbientNoise(samples: Float32Array, sampleRate: number): Float32Array {
   if (samples.length < 1024) return samples;
-  const hp = applyBiquad(applyBiquad(samples, makeHighPass(70, 0.707, sampleRate)),
-    makeHighPass(70, 0.707, sampleRate));
+  const hp = applyBiquadInPlace(
+    applyBiquad(samples, makeHighPass(70, 0.707, sampleRate)),
+    makeHighPass(70, 0.707, sampleRate),
+  );
   const size = 512;
   const hop = size / 2;
   const power = new Float32Array(Math.floor((hp.length - size) / hop) + 1);
@@ -284,7 +305,7 @@ export function applyStudioEcho(
   const wetMix = Math.min(0.62, (amount / 100) * 0.60);
 
   // Warm-filtered input for the echo taps (no harsh sibilance or sub-bass mud)
-  const echoIn = applyBiquad(
+  const echoIn = applyBiquadInPlace(
     applyBiquad(samples, makeHighPass(160, 0.707, sampleRate)),
     makeLowPass(3200, 0.707, sampleRate),
   );
@@ -352,7 +373,7 @@ function applySubOctaveBass(
   if (samples.length === 0 || amount <= 0.01) return samples;
 
   // Isolate clean vocal fundamental band (95–210 Hz)
-  const fund = applyBiquad(
+  const fund = applyBiquadInPlace(
     applyBiquad(samples, makeHighPass(90, 0.707, sampleRate)),
     makeLowPass(215, 0.707, sampleRate),
   );
@@ -384,21 +405,16 @@ function applySubOctaveBass(
     subRaw[i] = flip * env * voiced;
   }
 
-  // Smooth the square sub-octave into a pure, round, warm sine-like chest sub (55–145 Hz)
-  const subClean = applyBiquad(
-    applyBiquad(
-      applyBiquad(subRaw, makeLowPass(145, 0.707, sampleRate)),
-      makeLowPass(145, 0.707, sampleRate),
-    ),
-    makeHighPass(52, 0.707, sampleRate),
-  );
+  // Smooth the square sub-octave into a pure, round, warm sine-like chest sub (55–145 Hz) in-place
+  applyBiquadInPlace(subRaw, makeLowPass(145, 0.707, sampleRate));
+  applyBiquadInPlace(subRaw, makeLowPass(145, 0.707, sampleRate));
+  applyBiquadInPlace(subRaw, makeHighPass(52, 0.707, sampleRate));
 
   const mix = Math.min(0.85, amount * 0.75);
-  const out = new Float32Array(samples.length);
   for (let i = 0; i < samples.length; i++) {
-    out[i] = samples[i] + subClean[i] * mix;
+    subRaw[i] = samples[i] + subRaw[i] * mix;
   }
-  return out;
+  return subRaw;
 }
 
 /**
@@ -412,26 +428,21 @@ function applyChestWarmthExciter(
   amount: number, // 0..1
 ): Float32Array {
   if (samples.length === 0 || amount <= 0.01) return samples;
-  // Isolate fundamental vocal body (110–260 Hz)
-  const body = applyBiquad(samples, makeBandPass(165, 1.1, sampleRate));
-  // Smooth half-wave warmth harmonics + low-pass back to rich chest warmth (<= 220 Hz)
-  const warmGen = new Float32Array(samples.length);
+  // Isolate fundamental vocal body (110–260 Hz) and reuse single working buffer in-place
+  const work = applyBiquad(samples, makeBandPass(165, 1.1, sampleRate));
   for (let i = 0; i < samples.length; i++) {
-    const v = body[i];
+    const v = work[i];
     // Asymmetric soft tube saturation generates lush warm 2nd harmonic + rich low-mid body
-    warmGen[i] = Math.tanh(v * 3.2) * 0.6 + v * Math.abs(v) * 1.4;
+    work[i] = Math.tanh(v * 3.2) * 0.6 + v * Math.abs(v) * 1.4;
   }
-  const filteredWarmth = applyBiquad(
-    applyBiquad(warmGen, makeLowPass(240, 0.707, sampleRate)),
-    makeHighPass(65, 0.707, sampleRate),
-  );
+  applyBiquadInPlace(work, makeLowPass(240, 0.707, sampleRate));
+  applyBiquadInPlace(work, makeHighPass(65, 0.707, sampleRate));
 
-  const out = new Float32Array(samples.length);
   const mix = Math.min(0.65, amount * 0.55);
   for (let i = 0; i < samples.length; i++) {
-    out[i] = samples[i] + filteredWarmth[i] * mix;
+    work[i] = samples[i] + work[i] * mix;
   }
-  return out;
+  return work;
 }
 
 /**
@@ -443,8 +454,7 @@ function applyDeEsser(
   strength = 0.45,
 ): Float32Array {
   if (samples.length === 0 || strength <= 0) return samples;
-  const sibilance = applyBiquad(samples, makeBandPass(6800, 1.8, sampleRate));
-  const out = new Float32Array(samples.length);
+  const work = applyBiquad(samples, makeBandPass(6800, 1.8, sampleRate));
 
   let env = 0;
   const attack = Math.exp(-1 / (sampleRate * 0.003));
@@ -452,7 +462,8 @@ function applyDeEsser(
   const threshold = 0.038;
 
   for (let i = 0; i < samples.length; i++) {
-    const absSib = Math.abs(sibilance[i]);
+    const sib = work[i];
+    const absSib = Math.abs(sib);
     env = absSib > env ? attack * env + (1 - attack) * absSib : release * env + (1 - release) * absSib;
 
     let reduction = 0;
@@ -460,9 +471,9 @@ function applyDeEsser(
       const over = Math.min(1, (env - threshold) / (threshold * 2.4));
       reduction = over * strength;
     }
-    out[i] = samples[i] - sibilance[i] * reduction;
+    work[i] = samples[i] - sib * reduction;
   }
-  return out;
+  return work;
 }
 
 /**
@@ -479,9 +490,10 @@ function applyStudioCompressor(
     warmDrive?: number;
     parallelMix?: number;
   },
+  inPlace = false,
 ): Float32Array {
   if (samples.length === 0) return samples;
-  const out = new Float32Array(samples.length);
+  const out = inPlace ? samples : new Float32Array(samples.length);
   const attackCoeff = Math.exp(-1 / (sampleRate * 0.008));
   const releaseCoeff = Math.exp(-1 / (sampleRate * 0.11));
   const makeup = Math.pow(10, options.makeupGainDb / 20);
@@ -518,11 +530,7 @@ function applyStudioCompressor(
   return out;
 }
 
-/**
- * Applies a 100% natural, non-robotic Studio Voice Preset + optional manual warmth/clarity/volume fine-tuning.
- * Zero artificial pitch-shifters — runs blazingly fast on iPhone (< 20ms per second of audio!).
- */
-export function applyVoicePreset(
+function applyVoicePresetBlock(
   samples: Float32Array,
   sampleRate: number,
   preset: VoicePreset,
@@ -531,102 +539,133 @@ export function applyVoicePreset(
   if (samples.length === 0) return samples;
 
   let x = samples;
+  const eq = (c: BiquadCoeffs) => (x === samples ? applyBiquad(x, c) : applyBiquadInPlace(x, c));
 
   if (preset === 'studio') {
     // Shure SM7B / TikTok Pro Broadcast chain: punchy, crisp, warm, immediate!
-    x = applyBiquad(x, makeHighPass(82, 0.707, sampleRate));
+    x = eq(makeHighPass(82, 0.707, sampleRate));
     x = applyChestWarmthExciter(x, sampleRate, 0.35);
-    x = applyBiquad(x, makeLowShelf(165, 4.0, sampleRate));
-    x = applyBiquad(x, makePeaking(350, 1.3, -4.0, sampleRate)); // remove boxy phone-mic mud
-    x = applyBiquad(x, makePeaking(3100, 1.0, 4.2, sampleRate)); // crisp vocal presence
-    x = applyBiquad(x, makeHighShelf(9500, 3.0, sampleRate)); // studio air
+    x = eq(makeLowShelf(165, 4.0, sampleRate));
+    x = eq(makePeaking(350, 1.3, -4.0, sampleRate)); // remove boxy phone-mic mud
+    x = eq(makePeaking(3100, 1.0, 4.2, sampleRate)); // crisp vocal presence
+    x = eq(makeHighShelf(9500, 3.0, sampleRate)); // studio air
     x = applyDeEsser(x, sampleRate, 0.55);
-    x = applyStudioCompressor(x, sampleRate, {
-      thresholdDb: -18,
-      ratio: 3.6,
-      makeupGainDb: 4.5,
-      warmDrive: 0.22,
-      parallelMix: 0.88,
-    });
+    x = applyStudioCompressor(
+      x,
+      sampleRate,
+      {
+        thresholdDb: -18,
+        ratio: 3.6,
+        makeupGainDb: 4.5,
+        warmDrive: 0.22,
+        parallelMix: 0.88,
+      },
+      x !== samples,
+    );
   } else if (preset === 'deep') {
     // Deep Cinema / CapCut Deep Narrator: lush sub-harmonic chest depth + rich bass body + silky top (ZERO robot artifacts!)
-    x = applyBiquad(x, makeHighPass(60, 0.707, sampleRate));
+    x = eq(makeHighPass(60, 0.707, sampleRate));
     x = applyChestWarmthExciter(x, sampleRate, 0.65);
-    x = applyBiquad(x, makeLowShelf(155, 4.5, sampleRate));
-    x = applyBiquad(x, makePeaking(320, 1.05, -2.0, sampleRate));
-    x = applyBiquad(x, makePeaking(2700, 1.0, 1.6, sampleRate));
-    x = applyBiquad(x, makeHighShelf(5200, -1.5, sampleRate));
+    x = eq(makeLowShelf(155, 4.5, sampleRate));
+    x = eq(makePeaking(320, 1.05, -2.0, sampleRate));
+    x = eq(makePeaking(2700, 1.0, 1.6, sampleRate));
+    x = eq(makeHighShelf(5200, -1.5, sampleRate));
     x = applyDeEsser(x, sampleRate, 0.65);
-    x = applyStudioCompressor(x, sampleRate, {
-      thresholdDb: -17,
-      ratio: 3.4,
-      makeupGainDb: 4.0,
-      warmDrive: 0.20,
-      parallelMix: 0.92,
-    });
+    x = applyStudioCompressor(
+      x,
+      sampleRate,
+      {
+        thresholdDb: -17,
+        ratio: 3.4,
+        makeupGainDb: 4.0,
+        warmDrive: 0.2,
+        parallelMix: 0.92,
+      },
+      x !== samples,
+    );
   } else if (preset === 'ultrabass') {
     // Ultra Bass / CapCut Deep Trailer Voice: real sub-octave chest foundation + massive warm low end!
-    x = applyBiquad(x, makeHighPass(52, 0.707, sampleRate));
+    x = eq(makeHighPass(52, 0.707, sampleRate));
     x = applySubOctaveBass(x, sampleRate, 0.78);
     x = applyChestWarmthExciter(x, sampleRate, 0.7);
-    x = applyBiquad(x, makeLowShelf(145, 6.0, sampleRate));
-    x = applyBiquad(x, makePeaking(310, 0.95, -2.8, sampleRate));
-    x = applyBiquad(x, makePeaking(2550, 1.0, 1.8, sampleRate));
-    x = applyBiquad(x, makeHighShelf(5200, -2.0, sampleRate));
+    x = eq(makeLowShelf(145, 6.0, sampleRate));
+    x = eq(makePeaking(310, 0.95, -2.8, sampleRate));
+    x = eq(makePeaking(2550, 1.0, 1.8, sampleRate));
+    x = eq(makeHighShelf(5200, -2.0, sampleRate));
     x = applyDeEsser(x, sampleRate, 0.7);
-    x = applyStudioCompressor(x, sampleRate, {
-      thresholdDb: -16,
-      ratio: 3.8,
-      makeupGainDb: 4.2,
-      warmDrive: 0.24,
-      parallelMix: 0.94,
-    });
+    x = applyStudioCompressor(
+      x,
+      sampleRate,
+      {
+        thresholdDb: -16,
+        ratio: 3.8,
+        makeupGainDb: 4.2,
+        warmDrive: 0.24,
+        parallelMix: 0.94,
+      },
+      x !== samples,
+    );
   } else if (preset === 'cinematic') {
     // Kino Hall: deep storytelling voice + lush built-in CapCut cinematic studio reverb!
-    x = applyBiquad(x, makeHighPass(58, 0.707, sampleRate));
+    x = eq(makeHighPass(58, 0.707, sampleRate));
     x = applySubOctaveBass(x, sampleRate, 0.45);
     x = applyChestWarmthExciter(x, sampleRate, 0.85);
-    x = applyBiquad(x, makeLowShelf(165, 4.2, sampleRate));
-    x = applyBiquad(x, makePeaking(300, 1.0, -2.2, sampleRate));
-    x = applyBiquad(x, makePeaking(2800, 1.1, 2.2, sampleRate)); // clear cinema intelligibility
-    x = applyBiquad(x, makeHighShelf(6500, -2.5, sampleRate));
+    x = eq(makeLowShelf(165, 4.2, sampleRate));
+    x = eq(makePeaking(300, 1.0, -2.2, sampleRate));
+    x = eq(makePeaking(2800, 1.1, 2.2, sampleRate)); // clear cinema intelligibility
+    x = eq(makeHighShelf(6500, -2.5, sampleRate));
     x = applyDeEsser(x, sampleRate, 0.65);
-    x = applyStudioCompressor(x, sampleRate, {
-      thresholdDb: -17,
-      ratio: 3.4,
-      makeupGainDb: 4.0,
-      warmDrive: 0.32,
-      parallelMix: 0.9,
-    });
+    x = applyStudioCompressor(
+      x,
+      sampleRate,
+      {
+        thresholdDb: -17,
+        ratio: 3.4,
+        makeupGainDb: 4.0,
+        warmDrive: 0.32,
+        parallelMix: 0.9,
+      },
+      x !== samples,
+    );
   } else if (preset === 'soft') {
     // Velvety, calm, cozy ASMR/storytelling tone
-    x = applyBiquad(x, makeHighPass(85, 0.707, sampleRate));
+    x = eq(makeHighPass(85, 0.707, sampleRate));
     x = applyChestWarmthExciter(x, sampleRate, 0.45);
-    x = applyBiquad(x, makeLowShelf(195, 5.2, sampleRate));
-    x = applyBiquad(x, makePeaking(1650, 0.9, -3.5, sampleRate));
-    x = applyBiquad(x, makeHighShelf(3800, -7.0, sampleRate));
+    x = eq(makeLowShelf(195, 5.2, sampleRate));
+    x = eq(makePeaking(1650, 0.9, -3.5, sampleRate));
+    x = eq(makeHighShelf(3800, -7.0, sampleRate));
     x = applyDeEsser(x, sampleRate, 0.85);
-    x = applyStudioCompressor(x, sampleRate, {
-      thresholdDb: -21,
-      ratio: 2.6,
-      makeupGainDb: 3.8,
-      warmDrive: 0.2,
-      parallelMix: 0.85,
-    });
+    x = applyStudioCompressor(
+      x,
+      sampleRate,
+      {
+        thresholdDb: -21,
+        ratio: 2.6,
+        makeupGainDb: 3.8,
+        warmDrive: 0.2,
+        parallelMix: 0.85,
+      },
+      x !== samples,
+    );
   } else if (preset === 'bright') {
     // Lighter, fresher, airy & clear vocal character (100% natural, zero chipmunk artifacts)
-    x = applyBiquad(x, makeHighPass(135, 0.707, sampleRate));
-    x = applyBiquad(x, makePeaking(200, 1.0, -3.5, sampleRate));
-    x = applyBiquad(x, makePeaking(3200, 1.0, 4.2, sampleRate));
-    x = applyBiquad(x, makeHighShelf(7500, 4.5, sampleRate));
+    x = eq(makeHighPass(135, 0.707, sampleRate));
+    x = eq(makePeaking(200, 1.0, -3.5, sampleRate));
+    x = eq(makePeaking(3200, 1.0, 4.2, sampleRate));
+    x = eq(makeHighShelf(7500, 4.5, sampleRate));
     x = applyDeEsser(x, sampleRate, 0.65);
-    x = applyStudioCompressor(x, sampleRate, {
-      thresholdDb: -18,
-      ratio: 3.0,
-      makeupGainDb: 3.8,
-      warmDrive: 0.12,
-      parallelMix: 0.85,
-    });
+    x = applyStudioCompressor(
+      x,
+      sampleRate,
+      {
+        thresholdDb: -18,
+        ratio: 3.0,
+        makeupGainDb: 3.8,
+        warmDrive: 0.12,
+        parallelMix: 0.85,
+      },
+      x !== samples,
+    );
   }
 
   // Apply user's manual Fine-Tuning sliders (Tiefe/Wärme, Weichheit/Klarheit, Lautstärke)
@@ -642,19 +681,19 @@ export function applyVoicePreset(
     if (warmth > 45) {
       x = applySubOctaveBass(x, sampleRate, ((warmth - 45) / 55) * 0.55);
     }
-    x = applyBiquad(x, makeLowShelf(170, db, sampleRate));
+    x = eq(makeLowShelf(170, db, sampleRate));
   }
 
   if (Math.abs(clarity) >= 4) {
     const hiDb = (clarity / 100) * 6.0; // -6 dB softer .. +6 dB crisper
-    x = applyBiquad(x, makeHighShelf(4500, hiDb, sampleRate));
+    x = eq(makeHighShelf(4500, hiDb, sampleRate));
     if (clarity < -25) {
       x = applyDeEsser(x, sampleRate, 0.5);
     }
   }
 
   if (Math.abs(voiceVolume - 1.0) >= 0.02) {
-    const out = new Float32Array(x.length);
+    const out = x === samples ? new Float32Array(x.length) : x;
     for (let i = 0; i < x.length; i++) {
       const v = x[i] * voiceVolume;
       const absV = Math.abs(v);
@@ -676,4 +715,51 @@ export function applyVoicePreset(
     }
   }
   return x;
+}
+
+/**
+ * Applies a 100% natural, non-robotic Studio Voice Preset + optional manual warmth/clarity/volume fine-tuning.
+ * Automatically processes long buffers (> 24s) in 16-second crossfaded blocks so peak RAM stays < 4 MB
+ * even on 40-90 minute recordings on iPhone Safari!
+ */
+export function applyVoicePreset(
+  samples: Float32Array,
+  sampleRate: number,
+  preset: VoicePreset,
+  fineTune?: Partial<Pick<AudioEnhancementSettings, 'warmth' | 'clarity' | 'voiceVolume' | 'echo'>>,
+): Float32Array {
+  if (samples.length === 0) return samples;
+
+  const blockThreshold = Math.round(sampleRate * 24);
+  if (samples.length <= blockThreshold) {
+    return applyVoicePresetBlock(samples, sampleRate, preset, fineTune);
+  }
+
+  const blockLen = Math.round(sampleRate * 16);
+  const overlap = Math.min(Math.round(sampleRate * 0.04), Math.floor(blockLen / 4));
+  const out = new Float32Array(samples.length);
+  let pos = 0;
+
+  while (pos < samples.length) {
+    const start = Math.max(0, pos - overlap);
+    const end = Math.min(samples.length, pos + blockLen);
+    const slice = samples.subarray(start, end);
+    const processed = applyVoicePresetBlock(slice, sampleRate, preset, fineTune);
+
+    if (pos === 0) {
+      out.set(processed, 0);
+    } else {
+      const fadeLen = Math.min(overlap, processed.length, samples.length - start);
+      for (let i = 0; i < fadeLen; i++) {
+        const w = i / fadeLen;
+        out[start + i] = out[start + i] * (1 - w) + processed[i] * w;
+      }
+      if (processed.length > fadeLen) {
+        out.set(processed.subarray(fadeLen), start + fadeLen);
+      }
+    }
+    pos = end;
+  }
+
+  return out;
 }

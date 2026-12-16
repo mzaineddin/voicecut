@@ -21,11 +21,12 @@ import {
   type ExportFormat,
   type Project,
 } from '../types';
-import { mergeClipsToPCM } from '../audio/render';
+import { mergeClipsToPCM, mergeTimelineWindowToPCM } from '../audio/render';
 import type { PCMData } from '../audio/processor';
 import {
   downloadAudioFile,
   encodeWavBlob,
+  exportLongTimelineStreaming,
   exportPCMToFormat,
   shareAudioFile,
   type ExportResult,
@@ -196,7 +197,10 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
         }
       }
 
-      const pcm = await getMergedPCM();
+      const pcm =
+        totalDuration > 75
+          ? await mergeTimelineWindowToPCM(clips, 0, 30, bufferCache, project.audioSettings, 32000, music)
+          : await getMergedPCM();
       if (pcm.length === 0) throw new Error('Keine Audiodaten vorhanden.');
 
       if (!previewUrlRef.current) {
@@ -237,13 +241,25 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
       onRenameProject(effectiveName);
     }
     setExportProgress(null);
-    const pcm = await getMergedPCM();
-    const res = await exportPCMToFormat(pcm, effectiveName, format, (pct) => {
-      setExportProgress(pct);
-    });
-    // Free large >10 min intermediate Float32 PCM buffer once encoded so RAM stays low on iPhone!
-    if (pcm.duration > 600) {
-      cachedPcmRef.current = null;
+    let res: ExportResult;
+    if (totalDuration > 180 && (format === 'mp3' || format === 'wav')) {
+      res = await exportLongTimelineStreaming(
+        clips,
+        bufferCache,
+        project.audioSettings,
+        music,
+        effectiveName,
+        format,
+        (pct) => setExportProgress(pct),
+      );
+    } else {
+      const pcm = await getMergedPCM();
+      res = await exportPCMToFormat(pcm, effectiveName, format, (pct) => {
+        setExportProgress(pct);
+      });
+      if (pcm.duration > 600) {
+        cachedPcmRef.current = null;
+      }
     }
     lastResultRef.current = res;
     return res;
@@ -496,7 +512,9 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
           }}
         >
           <div className="min-w-0 flex-1">
-            <div className="text-xs font-semibold">Fertigen Mix vorhören</div>
+            <div className="text-xs font-semibold">
+              {totalDuration > 75 ? 'Hörprobe vorhören (erste 30 Sek.)' : 'Fertigen Mix vorhören'}
+            </div>
             <div className="truncate text-[11px]" style={{ color: 'var(--text-secondary)' }}>
               {activeEnhancements.length > 0 ? (
                 <span className="inline-flex items-center gap-1" style={{ color: 'var(--clip-teal-border)' }}>

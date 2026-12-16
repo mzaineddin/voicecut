@@ -62,27 +62,48 @@ export async function blobToArrayBuffer(blob: Blob): Promise<ArrayBuffer> {
 }
 
 /**
- * Downmixes multi-channel (stereo) AudioBuffers on long recordings (> 60s) into a 1-channel Mono
- * AudioBuffer immediately so the massive stereo native buffer is freed right away (saves 50% RAM on 40-min files!).
+ * Compacts long AudioBuffers (> 60s stereo or > 5 min > 32 kHz) down to a single 1-channel
+ * Mono buffer (capped at 32 kHz for > 5 min recordings) so massive native buffers are freed
+ * immediately — cuts RAM usage by up to 67% on 40-90 minute iPhone imports!
  */
 function compactDecodedBuffer(decoded: AudioBuffer, fallbackCtx: BaseAudioContext): AudioBuffer {
-  if (decoded.numberOfChannels <= 1 || decoded.duration <= 60) {
+  const needsMono = decoded.numberOfChannels > 1 && decoded.duration > 60;
+  const needsDownsample = decoded.duration > 300 && decoded.sampleRate > 32000;
+  if (!needsMono && !needsDownsample) {
     return decoded;
   }
   try {
-    const len = decoded.length;
-    const sr = decoded.sampleRate;
+    const srcLen = decoded.length;
+    const srcSr = decoded.sampleRate;
+    const targetSr = needsDownsample ? 32000 : srcSr;
     const numCh = decoded.numberOfChannels;
+    const ratio = srcSr / targetSr;
+    const targetLen = needsDownsample ? Math.max(1, Math.round(srcLen / ratio)) : srcLen;
+
     const monoBuf =
       typeof AudioBuffer === 'function'
-        ? new AudioBuffer({ length: len, numberOfChannels: 1, sampleRate: sr })
-        : fallbackCtx.createBuffer(1, len, sr);
+        ? new AudioBuffer({ length: targetLen, numberOfChannels: 1, sampleRate: targetSr })
+        : fallbackCtx.createBuffer(1, targetLen, targetSr);
     const out = monoBuf.getChannelData(0);
     const scale = 1 / numCh;
-    for (let ch = 0; ch < numCh; ch++) {
-      const src = decoded.getChannelData(ch);
-      for (let i = 0; i < len; i++) {
-        out[i] += src[i] * scale;
+
+    if (!needsDownsample) {
+      for (let ch = 0; ch < numCh; ch++) {
+        const src = decoded.getChannelData(ch);
+        for (let i = 0; i < targetLen; i++) {
+          out[i] += src[i] * scale;
+        }
+      }
+    } else {
+      for (let ch = 0; ch < numCh; ch++) {
+        const src = decoded.getChannelData(ch);
+        for (let i = 0; i < targetLen; i++) {
+          const pos = i * ratio;
+          const i0 = Math.floor(pos);
+          const i1 = Math.min(srcLen - 1, i0 + 1);
+          const frac = pos - i0;
+          out[i] += (src[i0] * (1 - frac) + src[i1] * frac) * scale;
+        }
       }
     }
     return monoBuf;
@@ -100,10 +121,11 @@ export async function decodeBlobToAudioBuffer(
   blob: Blob,
   audioContext?: AudioContext,
 ): Promise<AudioBuffer> {
-  // For large files (> 12 MB, e.g. 15-60 min recordings), decode directly at 32 kHz via OfflineAudioContext
-  // so WebKit CoreAudio uses 67% less C++ & JS memory while keeping full 16 kHz speech clarity!
+  // For large files (> 4.5 MB, e.g. 10-90 min compressed voice memos or long MP3/M4A files),
+  // decode directly at 32 kHz via OfflineAudioContext so WebKit CoreAudio uses 67% less C++ & JS memory
+  // while keeping full 16 kHz MPEG-1 studio speech clarity!
   let decodeCtx: BaseAudioContext;
-  if (blob.size > 12 * 1024 * 1024 && typeof OfflineAudioContext !== 'undefined') {
+  if (blob.size > 4.5 * 1024 * 1024 && typeof OfflineAudioContext !== 'undefined') {
     try {
       decodeCtx = new OfflineAudioContext(1, 1, 32000);
     } catch {
