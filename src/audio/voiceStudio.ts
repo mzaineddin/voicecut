@@ -193,10 +193,10 @@ function fftRadix2(re: Float32Array, im: Float32Array, inverse = false): void {
 // need to be held in memory, even for long recordings.
 export function removeAmbientNoise(samples: Float32Array, sampleRate: number): Float32Array {
   if (samples.length < 1024) return samples;
-  const hp = applyBiquadInPlace(
-    applyBiquad(samples, makeHighPass(70, 0.707, sampleRate)),
-    makeHighPass(70, 0.707, sampleRate),
-  );
+  // 4th-order (24 dB/oct) 85 Hz movement & handling-rumble high-pass: kills fabric/hand movement thumps
+  // while keeping voices, whispers, kisses, and breaths (115 Hz–12 kHz) completely natural!
+  const hp = applyBiquad(samples, makeHighPass(85, 0.541, sampleRate));
+  applyBiquadInPlace(hp, makeHighPass(85, 1.307, sampleRate));
   const size = 512;
   const hop = size / 2;
   const power = new Float32Array(Math.floor((hp.length - size) / hop) + 1);
@@ -272,14 +272,15 @@ export function removeAmbientNoise(samples: Float32Array, sampleRate: number): F
   const speechRms = sortedRms[Math.floor(gateFrames * 0.9)] ?? 0;
 
   if (speechRms > floorRms * 2.2 && speechRms > 0.004) {
-    const gateThresh = Math.max(floorRms * 1.9, speechRms * 0.045);
-    const attCoeff = Math.exp(-1 / (sampleRate * 0.008)); // 8ms fast open on speech
-    const relCoeff = Math.exp(-1 / (sampleRate * 0.18)); // 180ms smooth close between words
+    // Preserve soft vocal details (whispers, breaths, kisses) while gently ducking steady room hiss
+    const gateThresh = Math.max(floorRms * 1.5, speechRms * 0.02);
+    const attCoeff = Math.exp(-1 / (sampleRate * 0.006)); // 6ms instant open on soft sounds
+    const relCoeff = Math.exp(-1 / (sampleRate * 0.22)); // 220ms smooth close
     let gEnv = 1.0;
 
     for (let i = 0; i < out.length; i++) {
       const fIdx = Math.min(gateFrames - 1, Math.floor(i / gateWin));
-      const targetG = Math.max(gateRms[fIdx], gateRms[fIdx + 1] ?? 0) >= gateThresh ? 1.0 : 0.1; // -20 dB smooth duck in pauses
+      const targetG = Math.max(gateRms[fIdx], gateRms[fIdx + 1] ?? 0) >= gateThresh ? 1.0 : 0.18;
       gEnv =
         targetG > gEnv
           ? attCoeff * gEnv + (1 - attCoeff) * targetG

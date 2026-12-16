@@ -206,12 +206,16 @@ export function extractWaveformPeaks(
     if (peak > maxPeak) maxPeak = peak;
   }
 
-  // Gentle dynamic normalization so normal speech looks full and clear
-  const scale = maxPeak > 0.05 ? 1 / maxPeak : 1 / 0.15;
+  // Robust 98th-percentile normalization so a single loud mic bump in a 40-min clip
+  // never flattens the rest of the timeline — loud vs. quiet passages stay clearly visible!
+  const sortedPeaks = peaks.slice().sort((a, b) => a - b);
+  const p98 = sortedPeaks[Math.min(sortedPeaks.length - 1, Math.floor(sortedPeaks.length * 0.98))] ?? maxPeak;
+  const refPeak = p98 > 0.01 ? p98 : maxPeak;
+  const scale = refPeak > 0.05 ? 1 / refPeak : 1 / 0.15;
   return peaks.map((p) => {
     const scaled = Math.min(1, p * scale);
-    // Slight perceptual curve for speech dynamics
-    return Math.max(0.06, Math.min(1, Math.pow(scaled, 0.75)));
+    // Clear dynamic contrast curve so louder and quieter sections stand out visually
+    return Math.max(0.06, Math.min(1, Math.pow(scaled, 0.85)));
   });
 }
 
@@ -439,13 +443,37 @@ export function normalizeLoudness(samples: Float32Array, sampleRate = 44100): Fl
   if (kRms < 1e-5 || peak < 1e-5) return samples;
 
   // Target -14 LUFS (meanSquare ~ 10^((-14 + 0.691)/10) => kRms ~ 0.216)
+  // with a gentle dynamic broadcast leveler so soft voices/details are lifted cleanly
+  // while loud bursts stay smoothly controlled under -1 dBFS (0.891).
   const targetKRms = 0.216;
   const maxPeak = 0.891; // -1 dBFS True Peak ceiling
-  const rawGain = Math.min(8.0, targetKRms / kRms);
+  const baseGain = Math.min(8.0, targetKRms / kRms);
 
   const out = new Float32Array(samples.length);
+  const envAtt = Math.exp(-1 / (sampleRate * 0.045));
+  const envRel = Math.exp(-1 / (sampleRate * 0.32));
+  const noiseFloor = Math.max(0.004, kRms * baseGain * 0.06);
+  let localEnv = kRms * baseGain;
+
   for (let i = 0; i < samples.length; i++) {
-    const boosted = samples[i] * rawGain;
+    const x = samples[i] * baseGain;
+    const absX = Math.abs(x);
+    localEnv =
+      absX > localEnv
+        ? envAtt * localEnv + (1 - envAtt) * absX
+        : envRel * localEnv + (1 - envRel) * absX;
+
+    // Gentle upward lift (up to +7 dB / 2.25x) for soft vocal details above the room floor,
+    // without boosting pure silence/background hiss!
+    let dynGain = 1.0;
+    if (localEnv > noiseFloor && localEnv < 0.16) {
+      const ratio = 0.16 / localEnv;
+      dynGain = Math.min(2.25, Math.pow(ratio, 0.45));
+    } else if (localEnv > 0.42) {
+      dynGain = Math.max(0.65, Math.pow(0.42 / localEnv, 0.35));
+    }
+
+    const boosted = x * dynGain;
     const abs = Math.abs(boosted);
     if (abs > 0.8) {
       const sign = boosted >= 0 ? 1 : -1;

@@ -18,8 +18,8 @@ export interface PlayerCallbacks {
   onEnded?: () => void;
 }
 
-const STREAM_THRESHOLD_SEC = 75;
-const STREAM_WINDOW_SEC = 30;
+const STREAM_THRESHOLD_SEC = 120;
+const STREAM_WINDOW_SEC = 90;
 
 interface StreamChunk {
   start: number;
@@ -38,13 +38,15 @@ interface StreamChunk {
  * 2. Uses native <audio playsinline> (iOS AVPlayer) -> loud bottom speaker, ignores Silent Switch,
  *    never stuck in quiet phone-call/earpiece routing!
  * 3. NEVER awaits `load()`/`loadedmetadata` before calling `play()`.
- * 4. Long timelines (> 75s, e.g. 40-90 min imports) stream in 30-second windows (< 6 MB RAM)
- *    with seamless background pre-rendering of the next window — instant Play & live FX switching!
+ * 4. Long timelines (> 120s, e.g. 40-90 min imports) stream in 90-second windows using a
+ *    dual-<audio> ping-pong prebuffer so chunk handoffs are seamless without audible pauses!
  */
 export class TimelinePlayer {
   private decodeContext: AudioContext | null = null;
   private bufferCache = new Map<string, AudioBuffer>();
   private audioEl: HTMLAudioElement | null = null;
+  private audioElSpare: HTMLAudioElement | null = null;
+  private activeAudioEl: HTMLAudioElement | null = null;
   private cachedCuts: SilenceCut[] = [];
   private playingCuts: SilenceCut[] = [];
   private cachedMixKey = '';
@@ -61,6 +63,7 @@ export class TimelinePlayer {
   private streamAbort?: AbortController;
   private streamHasNextChunk = false;
   private audioUnlocked = false;
+  private spareUnlocked = false;
 
   constructor(callbacks?: PlayerCallbacks) {
     if (callbacks) this.callbacks = callbacks;
@@ -123,13 +126,25 @@ export class TimelinePlayer {
     return this.audioEl;
   }
 
+  private getSpareAudioElement(): HTMLAudioElement {
+    setIOSAudioSession('playback');
+    if (!this.audioElSpare) {
+      const el = new Audio();
+      el.setAttribute('playsinline', 'true');
+      el.preload = 'auto';
+      this.audioElSpare = el;
+    }
+    return this.audioElSpare;
+  }
+
   /**
-   * Synchronously blesses `audioEl` inside the user's tap gesture BEFORE any async decode/DSP
-   * so iOS Safari never rejects `audioEl.play()` with NotAllowedError when mix cache misses!
+   * Synchronously blesses an `<audio>` element inside the user's tap gesture BEFORE any async decode/DSP
+   * so iOS Safari never rejects `audioEl.play()` with NotAllowedError when mix cache misses or chunks swap!
    */
-  private primeAudioElementSync(audioEl: HTMLAudioElement): void {
-    if (this.audioUnlocked) return;
-    this.audioUnlocked = true;
+  private primeAudioElementSync(audioEl: HTMLAudioElement, isSpare = false): void {
+    if (isSpare ? this.spareUnlocked : this.audioUnlocked) return;
+    if (isSpare) this.spareUnlocked = true;
+    else this.audioUnlocked = true;
     try {
       audioEl.src =
         'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
@@ -371,9 +386,9 @@ export class TimelinePlayer {
   }
 
   /**
-   * Streams a long (> 75s) timeline in 30-second DSP windows so 40-90 minute recordings play
-   * immediately (< 80ms), switch filters (Rauschfilter / Studio Pro / Echo) live without freezing,
-   * and stay under 6 MB working RAM on iPhone Safari!
+   * Streams a long (> 120s) timeline in 90-second DSP windows using dual-<audio> ping-pong preloading
+   * so the next 90s segment is already decoded and buffered in the standby <audio> element before the
+   * current one finishes — eliminating audible pauses/stutters on iPhone Safari!
    */
   private async playWindowedTimeline(
     clips: AudioClip[],
@@ -383,9 +398,13 @@ export class TimelinePlayer {
     settings: Partial<AudioEnhancementSettings> | undefined,
     music: BackgroundMusic | null | undefined,
     sessionId: number,
-    audioEl: HTMLAudioElement,
+    primaryEl: HTMLAudioElement,
   ): Promise<void> {
-    this.primeAudioElementSync(audioEl);
+    const spareEl = this.getSpareAudioElement();
+    // Unlock BOTH elements synchronously inside the user's tap gesture for gapless iOS handoff!
+    this.primeAudioElementSync(primaryEl, false);
+    this.primeAudioElementSync(spareEl, true);
+
     this.streamAbort?.abort();
     const controller = new AbortController();
     this.streamAbort = controller;
@@ -430,7 +449,11 @@ export class TimelinePlayer {
       return;
     }
 
-    const playChunk = async (chunk: StreamChunk) => {
+    const playChunk = async (
+      chunk: StreamChunk,
+      activeEl: HTMLAudioElement,
+      standbyEl: HTMLAudioElement,
+    ) => {
       if (sessionId !== this.playSessionId || controller.signal.aborted) {
         URL.revokeObjectURL(chunk.url);
         return;
@@ -449,6 +472,16 @@ export class TimelinePlayer {
               return null;
             }
             preloadedNext = res;
+            // Preload into standby <audio> element ahead of time so handoff is 0ms gapless!
+            if (res) {
+              try {
+                standbyEl.src = res.url;
+                standbyEl.currentTime = 0;
+                standbyEl.load();
+              } catch {
+                // ignore
+              }
+            }
             return res;
           })
           .catch(() => null);
@@ -464,7 +497,7 @@ export class TimelinePlayer {
       };
 
       await this.startAudioElement(
-        audioEl,
+        activeEl,
         chunk.url,
         0,
         displayBaseOffset + chunk.start,
@@ -491,7 +524,8 @@ export class TimelinePlayer {
                   return;
                 }
                 try {
-                  await playChunk(next);
+                  // Swap to the already-preloaded standby element for gapless continuation!
+                  await playChunk(next, standbyEl, activeEl);
                 } catch {
                   if (sessionId === this.playSessionId) {
                     this.streamHasNextChunk = false;
@@ -504,7 +538,7 @@ export class TimelinePlayer {
       );
     };
 
-    await playChunk(firstChunk);
+    await playChunk(firstChunk, primaryEl, spareEl);
   }
 
   private runActiveCleanup(): void {
@@ -538,6 +572,7 @@ export class TimelinePlayer {
     audioEl.onended = null;
     audioEl.onerror = null;
 
+    this.activeAudioEl = audioEl;
     const needsNewSrc = audioEl.src !== srcUrl;
     if (needsNewSrc) {
       audioEl.src = srcUrl;
@@ -612,13 +647,14 @@ export class TimelinePlayer {
   private startProgressLoop(): void {
     this.stopProgressLoop();
     const tick = () => {
-      if (!this.isPlayingFlag || !this.audioEl) return;
+      const el = this.activeAudioEl ?? this.audioEl;
+      if (!this.isPlayingFlag || !el) return;
       const currentPos = Math.min(
         this.totalPlayDuration,
-        this.playStartOffset + toTimelineTime(this.audioEl.currentTime || 0, this.playingCuts),
+        this.playStartOffset + toTimelineTime(el.currentTime || 0, this.playingCuts),
       );
       this.callbacks.onTimeUpdate?.(currentPos);
-      if (this.audioEl.ended && !this.streamHasNextChunk) {
+      if (el.ended && !this.streamHasNextChunk) {
         this.stopInternal(true);
         return;
       }
@@ -641,15 +677,17 @@ export class TimelinePlayer {
     this.streamAbort?.abort();
     this.streamAbort = undefined;
     this.runActiveCleanup();
-    if (this.audioEl) {
-      this.audioEl.onended = null;
-      this.audioEl.onerror = null;
+    for (const el of [this.audioEl, this.audioElSpare]) {
+      if (!el) continue;
+      el.onended = null;
+      el.onerror = null;
       try {
-        this.audioEl.pause();
+        el.pause();
       } catch {
         // ignore
       }
     }
+    this.activeAudioEl = null;
     this.callbacks.onStateChange?.(false);
     if (endedNaturally) {
       this.callbacks.onTimeUpdate?.(this.totalPlayDuration);
@@ -672,6 +710,11 @@ export class TimelinePlayer {
       this.audioEl.src = '';
       this.audioEl = null;
     }
+    if (this.audioElSpare) {
+      this.audioElSpare.src = '';
+      this.audioElSpare = null;
+    }
+    this.activeAudioEl = null;
     if (this.decodeContext && this.decodeContext.state !== 'closed') {
       void this.decodeContext.close().catch(() => {});
     }
