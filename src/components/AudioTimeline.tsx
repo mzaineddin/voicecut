@@ -8,7 +8,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { Music, Plus, Scissors } from 'lucide-react';
+import { Music, Plus, Scissors, ZoomIn, ZoomOut } from 'lucide-react';
 import {
   getClipEffectiveDuration,
   getClipGapBefore,
@@ -47,11 +47,27 @@ interface AudioTimelineProps {
   onUserScrubStart?: () => void;
 }
 
-const PIXELS_PER_SECOND = 48;
+const DEFAULT_PIXELS_PER_SECOND = 48;
+const ZOOM_STEPS = [6, 10, 18, 30, 48, 80] as const;
 const MIN_CLIP_WIDTH_PX = 20;
 const WAVE_BAR_STEP = 4.5;
 const WAVE_BAR_WIDTH = 2.6;
 const WAVE_HEIGHT_CSS = 58;
+const MAX_SVG_COORD_W = 6000;
+
+function pickAutoZoomPxPerSec(totalSec: number): number {
+  if (totalSec > 1500) return 6; // 25-90+ min (e.g. 40 min = 14,400px -> easy fast swipe!)
+  if (totalSec > 600) return 10; // 10-25 min
+  if (totalSec > 180) return 18; // 3-10 min
+  return DEFAULT_PIXELS_PER_SECOND; // <= 3 min: classic 48px/s
+}
+
+function formatRulerTick(sec: number): string {
+  if (sec < 60) return `${sec}s`;
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
 // Keep backing canvas safely under iOS Safari WebKit's 16,384 device-px limit even on 30-min takes!
 const MAX_LIVE_CANVAS_CSS_W = 2880;
 
@@ -118,21 +134,24 @@ interface ClipBlockProps {
 const ClipBlock = memo<ClipBlockProps>(
   ({ clip, index, widthPx, duration, isSelected, isBeingReplaced, isRecording, onSelect }) => {
     const innerWidth = Math.max(12, Math.round(widthPx - 12));
-    // Single-node SVG <path> with rounded stroke-caps: 1 DOM node even for 10-minute clips!
+    // Cap SVG internal coordinate width at 6000 so even 40-60 min clips never hit WebKit's 32,768px tile limit!
+    const svgCoordW = Math.min(innerWidth, MAX_SVG_COORD_W);
+    // Single-node SVG <path> with rounded stroke-caps: 1 DOM node even for 40-minute clips!
     const waveformPath = useMemo(() => {
-      const barCount = Math.max(4, Math.floor(innerWidth / WAVE_BAR_STEP));
+      const barCount = Math.max(4, Math.floor(svgCoordW / WAVE_BAR_STEP));
+      const step = svgCoordW / barCount;
       const bars = resamplePeaks(getTrimmedPeaks(clip), barCount);
       const capR = WAVE_BAR_WIDTH / 2;
       let d = '';
       for (let bIdx = 0; bIdx < bars.length; bIdx++) {
         const h = Math.max(4, bars[bIdx] * (WAVE_HEIGHT_CSS * 0.78));
-        const x = (bIdx * WAVE_BAR_STEP + WAVE_BAR_STEP / 2).toFixed(2);
+        const x = (bIdx * step + step / 2).toFixed(2);
         const yTop = ((WAVE_HEIGHT_CSS - h) / 2 + capR).toFixed(2);
         const yBot = ((WAVE_HEIGHT_CSS + h) / 2 - capR).toFixed(2);
         d += `M${x} ${yTop}V${yBot}`;
       }
       return d;
-    }, [clip.peaks, clip.trimStart, clip.trimEnd, clip.duration, innerWidth]);
+    }, [clip.peaks, clip.trimStart, clip.trimEnd, clip.duration, svgCoordW]);
 
     const isCrimson = isSelected || isBeingReplaced;
     const hasFx = hasCustomClipEffects(clip);
@@ -189,9 +208,10 @@ const ClipBlock = memo<ClipBlockProps>(
         )}
 
         <svg
-          width={innerWidth}
+          width="100%"
           height={WAVE_HEIGHT_CSS}
-          viewBox={`0 0 ${innerWidth} ${WAVE_HEIGHT_CSS}`}
+          viewBox={`0 0 ${svgCoordW} ${WAVE_HEIGHT_CSS}`}
+          preserveAspectRatio="none"
           className="pointer-events-none block"
           aria-hidden="true"
         >
@@ -243,6 +263,13 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
     const liveLastDrawnSlotRef = useRef(-1);
 
     const [containerWidth, setContainerWidth] = useState(360);
+    const [manualZoomPx, setManualZoomPx] = useState<number | null>(null);
+
+    const rawTotalSec = useMemo(
+      () => clips.reduce((s, c) => s + getClipGapBefore(c) + getClipEffectiveDuration(c), 0),
+      [clips],
+    );
+    const pxPerSec = manualZoomPx ?? pickAutoZoomPxPerSec(rawTotalSec);
 
     const ignoreScrollUntilRef = useRef(0);
     const lastProgrammaticTargetRef = useRef<number | null>(null);
@@ -271,9 +298,9 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
       let cursorPx = 0;
       return clips.map((clip, index) => {
         const gapSec = getClipGapBefore(clip);
-        const gapPx = gapSec * PIXELS_PER_SECOND;
+        const gapPx = gapSec * pxPerSec;
         const duration = getClipEffectiveDuration(clip);
-        const widthPx = Math.max(MIN_CLIP_WIDTH_PX, duration * PIXELS_PER_SECOND);
+        const widthPx = Math.max(MIN_CLIP_WIDTH_PX, duration * pxPerSec);
         const gapStartSec = cursorSec;
         const gapLeftPx = cursorPx;
         const startSec = cursorSec + gapSec;
@@ -295,7 +322,7 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
         cursorPx = leftPx + widthPx;
         return item;
       });
-    }, [clips]);
+    }, [clips, pxPerSec]);
 
     const savedDuration = clipLayouts.length > 0 ? clipLayouts[clipLayouts.length - 1].endSec : 0;
     const savedWidthPx =
@@ -304,7 +331,7 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
         : 0;
 
     const isAppendingRecording = isRecording && !replacingClipId;
-    const pendingGapPx = Math.max(0, pendingGapBefore) * PIXELS_PER_SECOND;
+    const pendingGapPx = Math.max(0, pendingGapBefore) * pxPerSec;
 
     const rulerMaxSeconds = Math.max(
       20,
@@ -312,12 +339,12 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
       Math.ceil((Math.max(savedDuration, playheadTime) + 30) / 5) * 5,
     );
 
-    const contentWidthPx = Math.max(rulerMaxSeconds * PIXELS_PER_SECOND, savedWidthPx + 320);
+    const contentWidthPx = Math.max(rulerMaxSeconds * pxPerSec, savedWidthPx + 320);
 
     const timeToX = useCallback(
       (timeSec: number): number => {
         if (timeSec <= 0) return 0;
-        if (clipLayouts.length === 0) return timeSec * PIXELS_PER_SECOND;
+        if (clipLayouts.length === 0) return timeSec * pxPerSec;
         for (const item of clipLayouts) {
           if (item.gapSec > 0 && timeSec < item.startSec) {
             const frac = (timeSec - item.gapStartSec) / item.gapSec;
@@ -329,17 +356,17 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
           }
         }
         // Allow playhead smoothly into empty space right of the last clip (for recording with a pause!)
-        return savedWidthPx + (timeSec - savedDuration) * PIXELS_PER_SECOND;
+        return savedWidthPx + (timeSec - savedDuration) * pxPerSec;
       },
-      [clipLayouts, savedWidthPx, savedDuration],
+      [clipLayouts, savedWidthPx, savedDuration, pxPerSec],
     );
 
     const xToTime = useCallback(
       (xPx: number): number => {
         if (xPx <= 0) return 0;
-        if (clipLayouts.length === 0) return Math.min(rulerMaxSeconds, xPx / PIXELS_PER_SECOND);
+        if (clipLayouts.length === 0) return Math.min(rulerMaxSeconds, xPx / pxPerSec);
         if (xPx >= savedWidthPx) {
-          return Math.min(rulerMaxSeconds, savedDuration + (xPx - savedWidthPx) / PIXELS_PER_SECOND);
+          return Math.min(rulerMaxSeconds, savedDuration + (xPx - savedWidthPx) / pxPerSec);
         }
         for (const item of clipLayouts) {
           if (item.gapPx > 0 && xPx < item.leftPx) {
@@ -353,7 +380,7 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
         }
         return savedDuration;
       },
-      [clipLayouts, savedWidthPx, savedDuration, rulerMaxSeconds],
+      [clipLayouts, savedWidthPx, savedDuration, rulerMaxSeconds, pxPerSec],
     );
 
     // Expose direct 60fps DOM manipulation methods — ZERO React re-renders during playback & recording!
@@ -369,7 +396,7 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
           el.scrollLeft = targetScroll;
         },
         syncLiveRecording(elapsedSeconds: number, level: number) {
-          const widthPx = Math.max(24, elapsedSeconds * PIXELS_PER_SECOND);
+          const widthPx = Math.max(24, elapsedSeconds * DEFAULT_PIXELS_PER_SECOND);
           if (liveClipElRef.current) {
             liveClipElRef.current.style.width = `${widthPx.toFixed(2)}px`;
           }
@@ -501,7 +528,7 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
         return;
       }
       if (clipLayouts.length === 0) return;
-      const maxScrollX = Math.min(contentWidthPx, savedWidthPx + 15 * PIXELS_PER_SECOND);
+      const maxScrollX = Math.min(contentWidthPx, savedWidthPx + 15 * pxPerSec);
       const clampedX = Math.max(0, Math.min(maxScrollX, el.scrollLeft));
       onSeek(xToTime(clampedX));
     };
@@ -509,7 +536,7 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
     const handleRulerTap = (e: React.MouseEvent<HTMLDivElement>) => {
       if (isRecording || clipLayouts.length === 0) return;
       const rect = e.currentTarget.getBoundingClientRect();
-      const maxTapX = Math.min(contentWidthPx, savedWidthPx + 15 * PIXELS_PER_SECOND);
+      const maxTapX = Math.min(contentWidthPx, savedWidthPx + 15 * pxPerSec);
       const clickX = Math.max(0, Math.min(maxTapX, e.clientX - rect.left));
       const nextSec = xToTime(clickX);
       onSeek(nextSec);
@@ -520,11 +547,12 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
       }
     };
 
+    const tickStep = pxPerSec >= 30 ? 5 : pxPerSec >= 15 ? 15 : pxPerSec >= 8 ? 30 : 60;
     const ticks = useMemo(() => {
       const arr: number[] = [];
-      for (let s = 0; s <= rulerMaxSeconds; s += 5) arr.push(s);
+      for (let s = 0; s <= rulerMaxSeconds; s += tickStep) arr.push(s);
       return arr;
-    }, [rulerMaxSeconds]);
+    }, [rulerMaxSeconds, tickStep]);
 
     const musicTrackWidthPx = Math.max(110, savedWidthPx || 160);
 
@@ -592,7 +620,7 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
                   tabIndex={0}
                 >
                   {ticks.map((sec) => {
-                    const x = sec * PIXELS_PER_SECOND;
+                    const x = sec * pxPerSec;
                     const isTargetMark = targetDuration !== null && sec === targetDuration;
                     return (
                       <div
@@ -606,7 +634,7 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
                             color: isTargetMark ? 'var(--accent-red)' : 'var(--text-muted)',
                           }}
                         >
-                          {sec}s
+                          {formatRulerTick(sec)}
                         </span>
                         <div
                           className="mt-0.5 h-2 w-[1.5px] rounded-full"
@@ -632,7 +660,7 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
                     <div
                       className="pointer-events-none absolute top-0 bottom-0 border-l border-dashed opacity-45"
                       style={{
-                        left: `${targetDuration * PIXELS_PER_SECOND}px`,
+                        left: `${targetDuration * pxPerSec}px`,
                         borderColor: 'var(--accent-red)',
                       }}
                     />
@@ -839,6 +867,39 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
                 <Scissors size={11} />
                 <span>Teilen</span>
               </button>
+            )}
+
+            {(savedDuration > 25 || manualZoomPx !== null) && (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  aria-label="Timeline herauszoomen"
+                  title="Herauszoomen (Übersicht für lange Aufnahmen)"
+                  disabled={pxPerSec <= ZOOM_STEPS[0]}
+                  onClick={() => {
+                    const next = [...ZOOM_STEPS].reverse().find((z) => z < pxPerSec) ?? ZOOM_STEPS[0];
+                    setManualZoomPx(next);
+                  }}
+                  className="flex h-5 w-6 items-center justify-center rounded-full disabled:opacity-35"
+                  style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-primary)' }}
+                >
+                  <ZoomOut size={11} />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Timeline hineinzoomen"
+                  title="Hineinzoomen (Feinschnitt)"
+                  disabled={pxPerSec >= ZOOM_STEPS[ZOOM_STEPS.length - 1]}
+                  onClick={() => {
+                    const next = ZOOM_STEPS.find((z) => z > pxPerSec) ?? ZOOM_STEPS[ZOOM_STEPS.length - 1];
+                    setManualZoomPx(next);
+                  }}
+                  className="flex h-5 w-6 items-center justify-center rounded-full disabled:opacity-35"
+                  style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-primary)' }}
+                >
+                  <ZoomIn size={11} />
+                </button>
+              </div>
             )}
 
             {playheadTime > savedDuration + 0.15 ? (

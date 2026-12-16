@@ -30,6 +30,11 @@ export async function mergeClipsToPCM(
   const clipEffectsList: Array<ClipAudioEffects | undefined> = [];
   let chosenRate = targetSampleRate;
 
+  // For ultra-long timelines (> 15 min = 900s), cap pipeline rate at 32 kHz (MPEG-1 standard, 16 kHz speech bandwidth)
+  // so 40-60 min projects stay well within iPhone Safari's RAM budget!
+  const approxTotalSec = clips.reduce((sum, c) => sum + Math.max(0, c.trimEnd - c.trimStart) + (c.gapBefore ?? 0), 0);
+  const longFormCap = approxTotalSec > 900 ? 32000 : 48000;
+
   for (let i = 0; i < clips.length; i++) {
     const clip = clips[i];
     let audioBuffer = bufferCache?.get(clip.id);
@@ -38,8 +43,15 @@ export async function mergeClipsToPCM(
       bufferCache?.set(clip.id, audioBuffer);
     }
 
-    if (i === 0 && (audioBuffer.sampleRate === 44100 || audioBuffer.sampleRate === 48000)) {
-      chosenRate = audioBuffer.sampleRate;
+    if (
+      i === 0 &&
+      (audioBuffer.sampleRate === 32000 ||
+        audioBuffer.sampleRate === 44100 ||
+        audioBuffer.sampleRate === 48000)
+    ) {
+      chosenRate = Math.min(longFormCap, audioBuffer.sampleRate);
+    } else if (i === 0 && approxTotalSec > 900) {
+      chosenRate = 32000;
     }
 
     const { samples, sampleRate } = extractTrimmedMono(audioBuffer, clip.trimStart, clip.trimEnd);

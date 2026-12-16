@@ -85,6 +85,7 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
   const [format, setFormat] = useState<ExportFormat>(initialFormat);
   const [exportTitle, setExportTitle] = useState(project.name);
   const [isExporting, setIsExporting] = useState(false);
+  const [exportProgress, setExportProgress] = useState<number | null>(null);
   const [isPreviewLoading, setIsPreviewLoading] = useState(false);
   const [isPreviewPlaying, setIsPreviewPlaying] = useState(false);
   const [previewDuration, setPreviewDuration] = useState<number | null>(null);
@@ -235,8 +236,15 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
     if (effectiveName !== project.name) {
       onRenameProject(effectiveName);
     }
+    setExportProgress(null);
     const pcm = await getMergedPCM();
-    const res = await exportPCMToFormat(pcm, effectiveName, format);
+    const res = await exportPCMToFormat(pcm, effectiveName, format, (pct) => {
+      setExportProgress(pct);
+    });
+    // Free large >10 min intermediate Float32 PCM buffer once encoded so RAM stays low on iPhone!
+    if (pcm.duration > 600) {
+      cachedPcmRef.current = null;
+    }
     lastResultRef.current = res;
     return res;
   };
@@ -619,7 +627,11 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
             >
               {isExporting ? <Loader2 size={18} className="animate-spin" /> : <Share2 size={18} />}
               <span>
-                {readyToShareRetry ? 'Jetzt teilen (Datei bereit)' : 'Teilen / In Dateien sichern'}
+                {isExporting && exportProgress !== null
+                  ? `Wird kodiert … ${exportProgress} %`
+                  : readyToShareRetry
+                    ? 'Jetzt teilen (Datei bereit)'
+                    : 'Teilen / In Dateien sichern'}
               </span>
             </button>
           )}
@@ -637,7 +649,11 @@ export const ExportSheet: React.FC<ExportSheetProps> = ({
             }}
           >
             {isExporting ? <Loader2 size={18} className="animate-spin" /> : <Download size={18} />}
-            <span>Als {format.toUpperCase()}-Datei herunterladen</span>
+            <span>
+              {isExporting && exportProgress !== null
+                ? `${format.toUpperCase()} wird kodiert … ${exportProgress} %`
+                : `Als ${format.toUpperCase()}-Datei herunterladen`}
+            </span>
           </button>
         </div>
       </div>

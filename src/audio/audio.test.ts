@@ -373,4 +373,24 @@ describe('VoiceCut Audio Processor & Exporter', () => {
     expect(isDefaultProjectName('Voiceover 3')).toBe(true);
     expect(isDefaultProjectName('مرحبا بكم')).toBe(false);
   });
+
+  it('handles a full 40-minute (2400s @ 32 kHz) long-form recording peak extraction and chunked WAV export cleanly', async () => {
+    const sr = 32000;
+    const durationSec = 2400; // 40 minutes!
+    const samples = new Float32Array(sr * durationSec);
+    for (let i = 0; i < samples.length; i += 256) {
+      samples[i] = 0.35;
+    }
+
+    const peaks = extractWaveformPeaks(samples, sr, 20);
+    expect(peaks.length).toBe(2400);
+
+    const wavBlob = encodeWavBlob({
+      sampleRate: sr,
+      channels: [samples],
+      length: samples.length,
+      duration: durationSec,
+    });
+    expect(wavBlob.size).toBe(44 + samples.length * 2);
+  });
 });

@@ -110,6 +110,7 @@ export default function App() {
   const [isStartingRecord, setIsStartingRecord] = useState(false);
   const [pendingGapBefore, setPendingGapBefore] = useState(0);
   const [isProcessingClip, setIsProcessingClip] = useState(false);
+  const [importStatus, setImportStatus] = useState<string | null>(null);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [isPreparingPlay, setIsPreparingPlay] = useState(false);
@@ -531,15 +532,15 @@ export default function App() {
   }, [finalizeRecordingResult, publish]);
 
   // Background prewarm of merged WAV mix -> makes tapping "Anhören" 0ms instant & 100% iOS gesture-safe!
-  // Debounced at 900ms so rapid consecutive sentence-by-sentence takes never trigger heavy DSP on main thread.
+  // Skipped automatically for long >3 min projects so editing/splitting 40-min recordings stays 0ms instant!
   useEffect(() => {
-    if (isRecording || isLoading || isPlaying || isPreparingPlay || showExport || view !== 'recorder' || !project || clips.length === 0) return;
+    if (isRecording || isLoading || isPlaying || isPreparingPlay || showExport || view !== 'recorder' || !project || clips.length === 0 || savedTotalDuration > 180) return;
     const timer = window.setTimeout(() => {
       if (recorderRef.current?.isRecording) return;
       void playerRef.current?.prewarmMix(clips, project.audioSettings, music);
     }, 900);
     return () => window.clearTimeout(timer);
-  }, [clips, project?.audioSettings, music, isRecording, isLoading, isPlaying, isPreparingPlay, showExport, view]);
+  }, [clips, project?.audioSettings, music, isRecording, isLoading, isPlaying, isPreparingPlay, showExport, view, savedTotalDuration]);
 
   const isScrubbedMidTimeline =
     !isRecording &&
@@ -608,15 +609,23 @@ export default function App() {
     publish({ ...data, project: { ...data.project, ...nextPatch, updatedAt: Date.now() } }, 'defer');
   }, [edit, publish]);
 
-  // Import external audio file as a Voice Clip on Spur 1!
+  // Import external audio or video file (even 40-90 min recordings!) as a Voice Clip on Spur 1!
   const handleImportVoiceFile = useCallback(
     async (file: File | undefined) => {
       if (!file || !project || isRecording) return;
       setErrorBanner(null);
       setIsProcessingClip(true);
+      const sizeMb = (file.size / (1024 * 1024)).toFixed(1).replace('.', ',');
+      setImportStatus(
+        file.size > 8 * 1024 * 1024
+          ? `Lange Datei (${sizeMb} MB) wird dekodiert … Bitte kurz warten`
+          : 'Audiodatei wird geladen …',
+      );
       try {
+        // Clone a detached Blob slice first so iOS Safari never invalidates an iCloud file handle!
+        const safeBlob = file.slice(0, file.size, file.type || 'audio/mp4');
         const ctx = await playerRef.current?.ensureContext();
-        const decoded = await decodeBlobToAudioBuffer(file, ctx);
+        const decoded = await decodeBlobToAudioBuffer(safeBlob, ctx);
         const duration = decoded.duration;
         if (!Number.isFinite(duration) || duration <= 0.05) {
           throw new Error('Die Audiodatei ist zu kurz oder beschädigt.');
@@ -627,8 +636,8 @@ export default function App() {
         const newClip: AudioClip = {
           id: createId('clip'),
           projectId: project.id,
-          blob: file,
-          mimeType: file.type || 'audio/mpeg',
+          blob: safeBlob,
+          mimeType: file.type || 'audio/mp4',
           duration,
           trimStart: 0,
           trimEnd: duration,
@@ -640,6 +649,7 @@ export default function App() {
         playerRef.current?.cacheBuffer(newClip.id, decoded);
         if (project.id !== current.current?.project.id) return;
         edit({ clips: [...clipsRef.current, newClip] }, { end: true });
+        await flush();
         showToast(`Importiert: ${cleanLabel}`);
       } catch (err) {
         setErrorBanner(
@@ -648,11 +658,12 @@ export default function App() {
             : 'Audiodatei konnte nicht importiert werden.',
         );
       } finally {
+        setImportStatus(null);
         setIsProcessingClip(false);
         if (importVoiceInputRef.current) importVoiceInputRef.current.value = '';
       }
     },
-    [project, isRecording, edit, showToast],
+    [project, isRecording, edit, flush, showToast],
   );
 
   // Import Background Music Track on Spur 2!
@@ -661,10 +672,12 @@ export default function App() {
       if (!file || !project || isRecording) return;
       setErrorBanner(null);
       setIsProcessingClip(true);
+      setImportStatus('Musikdatei wird geladen …');
       try {
         playerRef.current?.stop();
+        const safeBlob = file.slice(0, file.size, file.type || 'audio/mpeg');
         const ctx = await playerRef.current?.ensureContext();
-        const decoded = await decodeBlobToAudioBuffer(file, ctx);
+        const decoded = await decodeBlobToAudioBuffer(safeBlob, ctx);
         const duration = decoded.duration;
         if (!Number.isFinite(duration) || duration <= 0.1) {
           throw new Error('Musikdatei konnte nicht gelesen werden.');
@@ -675,7 +688,7 @@ export default function App() {
           id: createId('mus'),
           projectId: project.id,
           name: cleanName,
-          blob: file,
+          blob: safeBlob,
           mimeType: file.type || 'audio/mpeg',
           duration,
           volume: music?.volume ?? 0.22,
@@ -689,6 +702,7 @@ export default function App() {
         playerRef.current?.cacheBuffer(track.id, decoded);
         if (project.id !== current.current?.project.id) return;
         edit({ music: track });
+        await flush();
         setSelectedClipId(null);
         setMusicSelected(true);
         showToast(`Musik hinzugefügt: ${cleanName}`);
@@ -699,11 +713,12 @@ export default function App() {
             : 'Musikdatei konnte nicht geladen werden.',
         );
       } finally {
+        setImportStatus(null);
         setIsProcessingClip(false);
         if (importMusicInputRef.current) importMusicInputRef.current.value = '';
       }
     },
-    [project, isRecording, music, edit, showToast],
+    [project, isRecording, music, edit, flush, showToast],
   );
 
   const handleUpdateMusic = useCallback((patch: Partial<BackgroundMusic>) => {
@@ -1225,11 +1240,11 @@ export default function App() {
 
   return (
     <div className="safe-top safe-bottom mx-auto flex h-full w-full max-w-lg flex-col justify-between px-4">
-      {/* Hidden native file inputs for iPhone Audio Import & Music Import */}
+      {/* Hidden native file inputs for iPhone Audio/Video/Voice-Memo Import & Music Import */}
       <input
         ref={importVoiceInputRef}
         type="file"
-        accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.webm"
+        accept="audio/*,video/mp4,video/quicktime,.mp3,.wav,.m4a,.aac,.ogg,.opus,.webm,.caf,.aiff,.aif,.flac,.mp4,.mov,.3gp"
         data-testid="import-voice-input"
         className="hidden"
         onChange={(e) => void handleImportVoiceFile(e.target.files?.[0])}
@@ -1237,7 +1252,7 @@ export default function App() {
       <input
         ref={importMusicInputRef}
         type="file"
-        accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.webm"
+        accept="audio/*,video/mp4,video/quicktime,.mp3,.wav,.m4a,.aac,.ogg,.opus,.webm,.caf,.aiff,.aif,.flac,.mp4,.mov"
         data-testid="import-music-input"
         className="hidden"
         onChange={(e) => void handleImportMusicFile(e.target.files?.[0])}
@@ -1339,6 +1354,22 @@ export default function App() {
           isRecording={isRecording}
           onUpdateProject={handleUpdateProject}
         />
+
+        {/* Live Large-File Import Progress Banner */}
+        {importStatus && (
+          <div
+            role="status"
+            className="flex items-center gap-2.5 rounded-2xl border px-3.5 py-2.5 text-xs font-medium"
+            style={{
+              backgroundColor: 'rgba(44, 156, 144, 0.14)',
+              borderColor: 'rgba(44, 156, 144, 0.35)',
+              color: 'var(--clip-teal-border)',
+            }}
+          >
+            <Loader2 size={15} className="shrink-0 animate-spin" />
+            <span>{importStatus}</span>
+          </div>
+        )}
 
         {/* Error / Interruption Banner */}
         {errorBanner && (
