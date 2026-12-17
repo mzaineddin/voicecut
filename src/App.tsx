@@ -47,7 +47,6 @@ import {
   getProject,
   getProjectClips,
   getProjectMusic,
-  getSessionProjectId,
   listFolders,
   listProjects,
   moveProjectsToFolder,
@@ -111,10 +110,8 @@ export default function App() {
     loadDefaultExportFormat,
   );
   const [startFreshOnLaunch, setStartFreshOnLaunch] = useState<boolean>(loadStartFreshOnLaunch);
-  // Start in the main menu on fresh app launch; stay in the open editor on same-session reload!
-  const [view, setView] = useState<'recorder' | 'projects'>(() =>
-    getSessionProjectId() ? 'recorder' : 'projects',
-  );
+  // Always open on the Folder Home startpage when launching the app!
+  const [view, setView] = useState<'recorder' | 'projects'>('projects');
   const [isLoading, setIsLoading] = useState(true);
 
   const [projects, setProjects] = useState<Project[]>([]);

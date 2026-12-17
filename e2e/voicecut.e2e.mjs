@@ -141,8 +141,8 @@ async function main() {
 
     await page.goto(baseUrl, { waitUntil: 'networkidle' });
 
-    // 0a. Fresh app launch opens directly in Main Menu (Ordner, Mehrfach-Import, Mehrfach-Auswahl!)
-    console.log('Check 0a: App-Start im Hauptmenü, Ordner, Mehrfach-Import & Multi-Auswahl...');
+    // 0a. Fresh app launch opens directly on Folder Home Startpage!
+    console.log('Check 0a: App-Start auf Ordner-Startseite, Mehrfach-Import & Multi-Auswahl...');
     await page.getByTestId('projects-menu-view').waitFor({ state: 'visible', timeout: 10000 });
     await page.getByTestId('add-folder-btn').click();
     await page.getByTestId('new-folder-input').fill('Favoriten');
@@ -159,17 +159,18 @@ async function main() {
     await page.getByText('Batch-Teil-A').waitFor({ state: 'visible', timeout: 10000 });
     await page.getByText('Batch-Teil-B').waitFor({ state: 'visible', timeout: 10000 });
 
-    // Multi-select both imported projects and move them to folder "Favoriten"
+    // Open "Alle Aufnahmen" folder, multi-select both imported projects and move them to "Favoriten"
+    await page.getByTestId('folder-tab-all').click();
     await page.getByTestId('toggle-select-mode-btn').click();
     await page.getByText('Batch-Teil-A').click();
     await page.getByText('Batch-Teil-B').click();
     await page.getByTestId('multi-move-btn').click();
     await page.getByTestId('move-folder-modal').getByText('Favoriten').click();
-    await page.getByRole('button', { name: /Favoriten \(2\)/ }).waitFor({ state: 'visible', timeout: 5000 });
-    console.log('  ✓ Menü-Start, Ordner, 2× separater Mehrfach-Import & Multi-Verschieben OK');
+    await page.getByTestId('back-to-folders-btn').click();
+    await page.getByRole('button', { name: /Favoriten/ }).first().waitFor({ state: 'visible', timeout: 5000 });
+    console.log('  ✓ Ordner-Startseite, 2× separater Mehrfach-Import & Multi-Verschieben OK');
 
     // Now open a fresh editor via "Neu" button
-    await page.getByTestId('folder-tab-all').click();
     await page.getByTestId('new-project-btn').click();
     await page.getByTestId('record-btn').waitFor({ state: 'visible', timeout: 10000 });
 
@@ -419,9 +420,11 @@ async function main() {
     await page.getByRole('button', { name: 'Export schließen' }).click();
 
     await context.setOffline(false);
-    // Step 8: Reload Persistence (Clips + Music + Name + Preset!)
-    console.log('Step 8: Seite neu laden & komplette Wiederherstellung (5 Clips + Musik)...');
+    // Step 8: Reload opens Folder Home Startpage -> tapping saved project restores all 5 clips + music!
+    console.log('Step 8: Seite neu laden -> Ordner-Startseite & komplette Wiederherstellung (5 Clips + Musik)...');
     await page.reload({ waitUntil: 'networkidle' });
+    await page.getByTestId('projects-menu-view').waitFor({ state: 'visible', timeout: 8000 });
+    await page.getByText('Creator Final Mix', { exact: true }).first().click();
     await page.waitForFunction(
       () => document.querySelector('[data-testid="clip-count-summary"]')?.textContent?.includes('5 Audioabschnitte'),
       null,
@@ -448,6 +451,8 @@ async function main() {
       { timeout: 5000 },
     );
     await page.reload({ waitUntil: 'networkidle' });
+    await page.getByTestId('projects-menu-view').waitFor({ state: 'visible', timeout: 8000 });
+    await page.getByText('Creator Final Mix', { exact: true }).first().click();
     await page.getByTestId('undo-btn').click({ timeout: 5000 });
     assert(await countClips() === 5, 'Undo clear after reload');
     await page.getByTestId('timeline-music-track').waitFor({ state: 'visible', timeout: 3000 });

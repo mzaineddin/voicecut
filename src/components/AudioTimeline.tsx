@@ -884,11 +884,11 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
           </div>
         </div>
 
-        {/* CapCut Quick Utility Strip: Swipe hint, Jump to 00:00, and Split at Playhead! */}
+        {/* Clean Single-Row Scrollable Utility Pill Strip */}
         {clips.length > 0 && !isRecording && (
           <div
-            className="mt-1 flex flex-wrap items-center justify-center gap-2 text-[10px]"
-            style={{ color: 'var(--text-muted)' }}
+            className="timeline-scroll mt-1.5 flex items-center gap-1.5 overflow-x-auto pb-0.5 text-[11px]"
+            style={{ color: 'var(--text-muted)', WebkitOverflowScrolling: 'touch' }}
           >
             {playheadTime > 0.35 && (
               <button
@@ -902,7 +902,7 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
                     scrollRef.current.scrollTo({ left: 0, behavior: 'smooth' });
                   }
                 }}
-                className="rounded-full px-2.5 py-0.5 text-[10px] font-semibold transition-colors"
+                className="flex h-7 shrink-0 items-center rounded-full px-2.5 text-[11px] font-semibold transition-colors"
                 style={{
                   backgroundColor: 'var(--bg-elevated)',
                   color: 'var(--text-primary)',
@@ -917,10 +917,10 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
                 type="button"
                 data-testid="split-clip-btn"
                 onClick={onSplitAtPlayhead}
-                className="flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-semibold text-white transition-transform active:scale-95"
+                className="flex h-7 shrink-0 items-center gap-1 rounded-full px-2.5 text-[11px] font-semibold text-white transition-transform active:scale-95"
                 style={{ backgroundColor: 'var(--clip-teal)' }}
               >
-                <Scissors size={11} />
+                <Scissors size={12} />
                 <span>Teilen</span>
               </button>
             )}
@@ -930,7 +930,7 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
                 type="button"
                 data-testid="toggle-bookmark-btn"
                 onClick={onToggleBookmarkAtPlayhead}
-                className="flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-semibold transition-transform active:scale-95"
+                className="flex h-7 shrink-0 items-center gap-1 rounded-full px-2.5 text-[11px] font-semibold transition-transform active:scale-95"
                 style={{
                   backgroundColor: bookmarks.some((b) => Math.abs(b.time - playheadTime) < 0.75)
                     ? 'rgba(245, 184, 46, 0.25)'
@@ -942,7 +942,7 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
                 title="Favoriten-Stern an aktueller Stelle setzen oder entfernen"
               >
                 <Star
-                  size={11}
+                  size={12}
                   fill={
                     bookmarks.some((b) => Math.abs(b.time - playheadTime) < 0.75)
                       ? '#f5b82e'
@@ -973,7 +973,7 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
                     setPartEndSec(clamped);
                   }
                 }}
-                className="flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-semibold transition-transform active:scale-95"
+                className="flex h-7 shrink-0 items-center gap-1 rounded-full px-2.5 text-[11px] font-semibold transition-transform active:scale-95"
                 style={{
                   backgroundColor:
                     partStartSec !== null ? 'rgba(245, 184, 46, 0.22)' : 'var(--bg-elevated)',
@@ -981,13 +981,13 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
                 }}
                 title="Start- und Endpunkt für Teil-Speicherung setzen"
               >
-                <BookmarkPlus size={11} />
-                <span>{partStartSec === null ? 'Teil markieren' : 'Ende hier'}</span>
+                <BookmarkPlus size={12} />
+                <span>{partStartSec === null ? 'Teil' : 'Ende hier'}</span>
               </button>
             )}
 
             {(savedDuration > 25 || manualZoomPx !== null) && (
-              <div className="flex items-center gap-1">
+              <div className="flex shrink-0 items-center gap-1">
                 <button
                   type="button"
                   aria-label="Timeline herauszoomen"
@@ -997,10 +997,10 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
                     const next = [...ZOOM_STEPS].reverse().find((z) => z < pxPerSec) ?? ZOOM_STEPS[0];
                     setManualZoomPx(next);
                   }}
-                  className="flex h-5 w-6 items-center justify-center rounded-full disabled:opacity-35"
+                  className="flex h-7 w-7 items-center justify-center rounded-full disabled:opacity-35"
                   style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-primary)' }}
                 >
-                  <ZoomOut size={11} />
+                  <ZoomOut size={12} />
                 </button>
                 <button
                   type="button"
@@ -1011,25 +1011,25 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
                     const next = ZOOM_STEPS.find((z) => z > pxPerSec) ?? ZOOM_STEPS[ZOOM_STEPS.length - 1];
                     setManualZoomPx(next);
                   }}
-                  className="flex h-5 w-6 items-center justify-center rounded-full disabled:opacity-35"
+                  className="flex h-7 w-7 items-center justify-center rounded-full disabled:opacity-35"
                   style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-primary)' }}
                 >
-                  <ZoomIn size={11} />
+                  <ZoomIn size={12} />
                 </button>
               </div>
             )}
 
-            {playheadTime > savedDuration + 0.15 ? (
+            {playheadTime > savedDuration + 0.15 && (
               <>
                 <span
                   data-testid="pending-gap-badge"
-                  className="rounded-full px-2.5 py-0.5 text-[10px] font-semibold tabular-nums"
+                  className="flex h-7 shrink-0 items-center rounded-full px-2.5 text-[11px] font-semibold tabular-nums"
                   style={{
                     backgroundColor: 'rgba(240, 50, 75, 0.16)',
                     color: 'var(--accent-red)',
                   }}
                 >
-                  +{(playheadTime - savedDuration).toFixed(1).replace('.', ',')}s Pause vor nächster Aufnahme
+                  +{(playheadTime - savedDuration).toFixed(1).replace('.', ',')}s Pause
                 </span>
                 <button
                   type="button"
@@ -1041,17 +1041,15 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
                       scrollRef.current.scrollTo({ left: savedWidthPx, behavior: 'smooth' });
                     }
                   }}
-                  className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                  className="flex h-7 shrink-0 items-center rounded-full px-2.5 text-[11px] font-semibold"
                   style={{
                     backgroundColor: 'var(--bg-elevated)',
                     color: 'var(--text-secondary)',
                   }}
                 >
-                  ↩ Ans Ende
+                  ↩ Ende
                 </button>
               </>
-            ) : (
-              <span>Wischen zum Spulen · Rechts = Pause</span>
             )}
           </div>
         )}

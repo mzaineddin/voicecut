@@ -172,6 +172,19 @@ export const ClipActionBar: React.FC<ClipActionBarProps> = ({
           </button>
           <button
             type="button"
+            onClick={onDelete}
+            aria-label="Abschnitt löschen"
+            title="Abschnitt löschen"
+            className="flex h-7 w-7 items-center justify-center rounded-lg"
+            style={{
+              backgroundColor: 'rgba(240, 50, 75, 0.14)',
+              color: 'var(--accent-red)',
+            }}
+          >
+            <Trash2 size={14} />
+          </button>
+          <button
+            type="button"
             onClick={onClose}
             aria-label="Auswahl schließen"
             className="flex h-7 w-7 items-center justify-center rounded-lg"
@@ -283,20 +296,6 @@ export const ClipActionBar: React.FC<ClipActionBarProps> = ({
             <span>Als Teil</span>
           </button>
         )}
-
-        <button
-          type="button"
-          onClick={onDelete}
-          aria-label="Abschnitt löschen"
-          className="flex flex-col items-center justify-center gap-1 rounded-xl py-2 text-[11px] font-medium transition-colors"
-          style={{
-            backgroundColor: 'rgba(240, 50, 75, 0.14)',
-            color: 'var(--accent-red)',
-          }}
-        >
-          <Trash2 size={15} />
-          <span>Löschen</span>
-        </button>
       </div>
 
       {/* Per-Clip FX Editor (Volume, Echo, Voice Preset, Speed/Depth, Fade In/Out) */}

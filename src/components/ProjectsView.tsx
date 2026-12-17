@@ -7,6 +7,7 @@ import {
   Check,
   X,
   Mic,
+  ChevronLeft,
   ChevronRight,
   Clock,
   Folder as FolderIcon,
@@ -18,6 +19,9 @@ import {
   Share2,
   Star,
   Loader2,
+  Search,
+  Layers,
+  Inbox,
 } from 'lucide-react';
 import type { ExportFormat, Folder, Project } from '../types';
 import { formatDateGerman, formatTimeShort } from '../utils/format';
@@ -62,7 +66,11 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
   onBatchImportFiles,
   onBatchExportProjects,
 }) => {
-  const [selectedFolderFilter, setSelectedFolderFilter] = useState<string>(ALL_FILTER);
+  // null = Folder Home Startpage (default on every app open!)
+  // ALL_FILTER | UNFILED_FILTER | folder.id = Inside that folder
+  const [openedFolder, setOpenedFolder] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+
   const [showNewFolderInput, setShowNewFolderInput] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
   const [editingFolderId, setEditingFolderId] = useState<string | null>(null);
@@ -83,17 +91,39 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
   const folderMap = useMemo(() => new Map(folders.map((f) => [f.id, f])), [folders]);
 
   const activeCreateFolderId =
-    selectedFolderFilter !== ALL_FILTER && selectedFolderFilter !== UNFILED_FILTER
-      ? selectedFolderFilter
+    openedFolder && openedFolder !== ALL_FILTER && openedFolder !== UNFILED_FILTER
+      ? openedFolder
       : null;
 
+  const isSearching = searchQuery.trim().length > 0;
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+
   const visibleProjects = useMemo(() => {
-    if (selectedFolderFilter === ALL_FILTER) return projects;
-    if (selectedFolderFilter === UNFILED_FILTER) {
-      return projects.filter((p) => !p.folderId || !folderMap.has(p.folderId));
+    let base = projects;
+    if (!isSearching && openedFolder === UNFILED_FILTER) {
+      base = projects.filter((p) => !p.folderId || !folderMap.has(p.folderId));
+    } else if (!isSearching && activeCreateFolderId) {
+      base = projects.filter((p) => p.folderId === activeCreateFolderId);
     }
-    return projects.filter((p) => p.folderId === selectedFolderFilter);
-  }, [projects, selectedFolderFilter, folderMap]);
+    if (isSearching) {
+      return base.filter(
+        (p) =>
+          p.name.toLowerCase().includes(normalizedQuery) ||
+          (p.script && p.script.toLowerCase().includes(normalizedQuery)),
+      );
+    }
+    return base;
+  }, [projects, openedFolder, activeCreateFolderId, folderMap, isSearching, normalizedQuery]);
+
+  const unfiledProjects = useMemo(
+    () => projects.filter((p) => !p.folderId || !folderMap.has(p.folderId)),
+    [projects, folderMap],
+  );
+
+  const totalAllDuration = useMemo(
+    () => projects.reduce((sum, p) => sum + (p.totalDuration || 0), 0),
+    [projects],
+  );
 
   const isBusy = Boolean(busyMessage);
 
@@ -131,15 +161,247 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
     setShowNewFolderInput(false);
   };
 
+  const currentFolderTitle =
+    openedFolder === ALL_FILTER
+      ? 'Alle Aufnahmen'
+      : openedFolder === UNFILED_FILTER
+        ? 'Ohne Ordner'
+        : activeCreateFolderId
+          ? (folderMap.get(activeCreateFolderId)?.name ?? 'Ordner')
+          : 'Ordner';
+
   const allVisibleSelected =
     visibleProjects.length > 0 && visibleProjects.every((p) => selectedIds.includes(p.id));
+
+  const renderProjectCard = (project: Project, compact = false) => {
+    const isActive = project.id === activeProjectId;
+    const isEditing = editingId === project.id;
+    const isConfirmingDelete = confirmDeleteId === project.id;
+    const isSelected = selectedIds.includes(project.id);
+    const folder = project.folderId ? folderMap.get(project.folderId) : undefined;
+    const starCount = project.bookmarks?.length ?? 0;
+
+    return (
+      <div
+        key={project.id}
+        data-testid={`project-card-${project.id}`}
+        className="rounded-2xl border p-3.5 transition-all"
+        style={{
+          backgroundColor: 'var(--bg-card)',
+          borderColor: isSelected
+            ? 'var(--accent-red)'
+            : isActive
+              ? 'var(--clip-teal-border)'
+              : 'var(--border-subtle)',
+        }}
+      >
+        {isEditing ? (
+          <div className="flex items-center gap-2">
+            <input
+              type="text"
+              dir="auto"
+              value={draftName}
+              onChange={(e) => setDraftName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') commitRename(project.id);
+                if (e.key === 'Escape') setEditingId(null);
+              }}
+              autoFocus
+              aria-label="Projektname"
+              className="h-9 flex-1 rounded-xl border px-3 text-sm outline-none"
+              style={{
+                backgroundColor: 'var(--bg-elevated)',
+                borderColor: 'var(--border-strong)',
+                color: 'var(--text-primary)',
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => commitRename(project.id)}
+              aria-label="Namen speichern"
+              className="flex h-9 w-9 items-center justify-center rounded-xl text-white"
+              style={{ backgroundColor: 'var(--clip-teal)' }}
+            >
+              <Check size={16} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setEditingId(null)}
+              aria-label="Abbrechen"
+              className="flex h-9 w-9 items-center justify-center rounded-xl"
+              style={{
+                backgroundColor: 'var(--bg-elevated)',
+                color: 'var(--text-secondary)',
+              }}
+            >
+              <X size={16} />
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => {
+              if (selectionMode) {
+                toggleSelectId(project.id);
+              } else {
+                onOpenProject(project.id);
+              }
+            }}
+            className="flex w-full items-center justify-between gap-2.5 text-left"
+          >
+            {selectionMode && (
+              <span
+                className="flex shrink-0 items-center"
+                style={{
+                  color: isSelected ? 'var(--accent-red)' : 'var(--text-muted)',
+                }}
+              >
+                {isSelected ? <CheckSquare size={20} /> : <Square size={20} />}
+              </span>
+            )}
+
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5">
+                <span dir="auto" className="truncate text-[15px] font-semibold">
+                  {project.name}
+                </span>
+                {folder && (openedFolder === null || openedFolder === ALL_FILTER) && (
+                  <span
+                    className="flex shrink-0 items-center gap-0.5 rounded-full px-2 py-0.5 text-[10px] font-medium"
+                    style={{
+                      backgroundColor: 'rgba(31, 122, 112, 0.16)',
+                      color: 'var(--clip-teal-border)',
+                    }}
+                  >
+                    <FolderIcon size={9} />
+                    <span className="max-w-[76px] truncate">{folder.name}</span>
+                  </span>
+                )}
+              </div>
+              <div
+                className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs tabular-nums"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                <span className="flex items-center gap-1 font-medium">
+                  <Clock size={11} /> {formatTimeShort(project.totalDuration)}
+                </span>
+                <span>
+                  {project.clipIds.length}{' '}
+                  {project.clipIds.length === 1 ? 'Clip' : 'Clips'}
+                </span>
+                {starCount > 0 && (
+                  <span
+                    className="flex items-center gap-0.5 font-semibold"
+                    style={{ color: '#f5b82e' }}
+                  >
+                    <Star size={11} fill="#f5b82e" color="#f5b82e" /> {starCount}
+                  </span>
+                )}
+                <span className="opacity-75">{formatDateGerman(project.createdAt)}</span>
+              </div>
+            </div>
+
+            {!selectionMode && (
+              <ChevronRight size={17} className="shrink-0" style={{ color: 'var(--text-muted)' }} />
+            )}
+          </button>
+        )}
+
+        {/* Per-card Action Strip */}
+        {!compact && !isEditing && !selectionMode && (
+          <div
+            className="mt-2.5 flex items-center justify-end gap-1.5 border-t pt-2"
+            style={{ borderColor: 'var(--border-subtle)' }}
+          >
+            {isConfirmingDelete ? (
+              <>
+                <span className="mr-auto text-xs font-medium" style={{ color: 'var(--accent-red)' }}>
+                  Wirklich löschen?
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onDeleteProject(project.id);
+                    setConfirmDeleteId(null);
+                  }}
+                  className="rounded-lg px-2.5 py-1 text-xs font-semibold text-white"
+                  style={{ backgroundColor: 'var(--accent-red)' }}
+                >
+                  Löschen
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteId(null)}
+                  className="rounded-lg px-2.5 py-1 text-xs"
+                  style={{
+                    backgroundColor: 'var(--bg-elevated)',
+                    color: 'var(--text-secondary)',
+                  }}
+                >
+                  Abbrechen
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setMoveTargetIds([project.id])}
+                  className="flex h-7 items-center gap-1 rounded-lg px-2 text-[11px] font-medium"
+                  style={{
+                    backgroundColor: 'var(--bg-elevated)',
+                    color: 'var(--text-secondary)',
+                  }}
+                >
+                  <FolderInput size={12} /> Ordner
+                </button>
+                <button
+                  type="button"
+                  onClick={() => startRename(project)}
+                  className="flex h-7 items-center gap-1 rounded-lg px-2 text-[11px] font-medium"
+                  style={{
+                    backgroundColor: 'var(--bg-elevated)',
+                    color: 'var(--text-secondary)',
+                  }}
+                >
+                  <Edit3 size={12} /> Name
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onDuplicateProject(project.id)}
+                  className="flex h-7 items-center gap-1 rounded-lg px-2 text-[11px] font-medium"
+                  style={{
+                    backgroundColor: 'var(--bg-elevated)',
+                    color: 'var(--text-secondary)',
+                  }}
+                >
+                  <Copy size={12} /> Kopie
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteId(project.id)}
+                  aria-label="Projekt löschen"
+                  className="flex h-7 w-7 items-center justify-center rounded-lg"
+                  style={{
+                    backgroundColor: 'rgba(240, 50, 75, 0.12)',
+                    color: 'var(--accent-red)',
+                  }}
+                >
+                  <Trash2 size={13} />
+                </button>
+              </>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   return (
     <div
       data-testid="projects-menu-view"
       className="safe-top safe-bottom mx-auto flex h-full w-full max-w-lg flex-col px-4"
     >
-      {/* Multi-file separate import input */}
+      {/* Hidden Multi-File Separate Import Input */}
       <input
         ref={batchImportInputRef}
         type="file"
@@ -156,22 +418,45 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
         }}
       />
 
-      {/* Header */}
+      {/* Top Header */}
       <header className="flex items-center justify-between gap-2 py-3">
-        <div className="flex min-w-0 items-center gap-2.5">
-          <div
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-white"
-            style={{ backgroundColor: 'var(--accent-red)' }}
+        {openedFolder !== null ? (
+          <button
+            type="button"
+            data-testid="back-to-folders-btn"
+            onClick={() => {
+              setOpenedFolder(null);
+              exitSelectionMode();
+              setEditingFolderId(null);
+            }}
+            className="flex min-w-0 items-center gap-1 rounded-xl py-1 pr-2 text-left"
           >
-            <Mic size={19} />
+            <ChevronLeft size={22} style={{ color: 'var(--text-secondary)' }} />
+            <div className="min-w-0">
+              <div dir="auto" className="truncate text-lg font-bold tracking-tight">
+                {currentFolderTitle}
+              </div>
+              <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                {visibleProjects.length} {visibleProjects.length === 1 ? 'Aufnahme' : 'Aufnahmen'}
+              </div>
+            </div>
+          </button>
+        ) : (
+          <div className="flex min-w-0 items-center gap-2.5">
+            <div
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-white shadow-sm"
+              style={{ backgroundColor: 'var(--accent-red)' }}
+            >
+              <Mic size={19} />
+            </div>
+            <div className="min-w-0">
+              <h1 className="m-0 text-xl font-bold tracking-tight">VoiceCut</h1>
+              <p className="m-0 truncate text-xs" style={{ color: 'var(--text-secondary)' }}>
+                Ordner · {projects.length} {projects.length === 1 ? 'Aufnahme' : 'Aufnahmen'}
+              </p>
+            </div>
           </div>
-          <div className="min-w-0">
-            <h1 className="m-0 text-xl font-bold tracking-tight">VoiceCut</h1>
-            <p className="m-0 truncate text-xs" style={{ color: 'var(--text-secondary)' }}>
-              {projects.length} {projects.length === 1 ? 'Aufnahme' : 'Aufnahmen'}
-            </p>
-          </div>
-        </div>
+        )}
 
         <div className="flex shrink-0 items-center gap-1.5">
           <button
@@ -191,7 +476,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
             <span>Import</span>
           </button>
 
-          {projects.length > 0 && (
+          {(openedFolder !== null || isSearching) && visibleProjects.length > 0 && (
             <button
               type="button"
               data-testid="toggle-select-mode-btn"
@@ -205,7 +490,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
               }}
             >
               <CheckSquare size={14} />
-              <span>{selectionMode ? 'Fertig' : 'Auswählen'}</span>
+              <span>{selectionMode ? 'Fertig' : 'Auswahl'}</span>
             </button>
           )}
 
@@ -214,7 +499,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
             data-testid="new-project-btn"
             disabled={isBusy}
             onClick={() => onCreateProject(activeCreateFolderId)}
-            className="flex h-9 items-center gap-1 rounded-full px-3.5 text-xs font-semibold text-white transition-transform active:scale-95 disabled:opacity-40"
+            className="flex h-9 items-center gap-1 rounded-full px-3.5 text-xs font-semibold text-white shadow-sm transition-transform active:scale-95 disabled:opacity-40"
             style={{ backgroundColor: 'var(--accent-red)' }}
           >
             <Plus size={16} />
@@ -223,203 +508,37 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
         </div>
       </header>
 
-      {/* Folder Tabs Strip */}
-      <div className="mb-2">
-        <div
-          className="timeline-scroll flex items-center gap-1.5 overflow-x-auto pb-1"
-          style={{ WebkitOverflowScrolling: 'touch' }}
-        >
+      {/* Search Bar */}
+      <div className="relative mb-3">
+        <Search
+          size={15}
+          className="pointer-events-none absolute top-1/2 left-3.5 -translate-y-1/2"
+          style={{ color: 'var(--text-muted)' }}
+        />
+        <input
+          type="text"
+          dir="auto"
+          data-testid="projects-search-input"
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          placeholder="Aufnahmen durchsuchen …"
+          className="h-10 w-full rounded-2xl border pr-9 pl-9 text-sm outline-none transition-colors"
+          style={{
+            backgroundColor: 'var(--bg-card)',
+            borderColor: 'var(--border-subtle)',
+            color: 'var(--text-primary)',
+          }}
+        />
+        {searchQuery && (
           <button
             type="button"
-            data-testid="folder-tab-all"
-            onClick={() => setSelectedFolderFilter(ALL_FILTER)}
-            className="flex h-8 shrink-0 items-center gap-1 rounded-full border px-3 text-xs font-medium"
-            style={{
-              backgroundColor:
-                selectedFolderFilter === ALL_FILTER ? 'var(--bg-elevated)' : 'var(--bg-card)',
-              borderColor:
-                selectedFolderFilter === ALL_FILTER ? 'var(--accent-red)' : 'var(--border-subtle)',
-              color: 'var(--text-primary)',
-            }}
+            onClick={() => setSearchQuery('')}
+            aria-label="Suche leeren"
+            className="absolute top-1/2 right-2.5 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full"
+            style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-secondary)' }}
           >
-            <span>Alle</span>
-            <span className="text-[10px] opacity-70">({projects.length})</span>
+            <X size={13} />
           </button>
-
-          <button
-            type="button"
-            data-testid="folder-tab-unfiled"
-            onClick={() => setSelectedFolderFilter(UNFILED_FILTER)}
-            className="flex h-8 shrink-0 items-center gap-1 rounded-full border px-3 text-xs font-medium"
-            style={{
-              backgroundColor:
-                selectedFolderFilter === UNFILED_FILTER ? 'var(--bg-elevated)' : 'var(--bg-card)',
-              borderColor:
-                selectedFolderFilter === UNFILED_FILTER
-                  ? 'var(--accent-red)'
-                  : 'var(--border-subtle)',
-              color: 'var(--text-secondary)',
-            }}
-          >
-            <span>Ohne Ordner</span>
-          </button>
-
-          {folders.map((folder) => {
-            const count = projects.filter((p) => p.folderId === folder.id).length;
-            const active = selectedFolderFilter === folder.id;
-            return (
-              <button
-                key={folder.id}
-                type="button"
-                data-testid={`folder-tab-${folder.id}`}
-                onClick={() => setSelectedFolderFilter(folder.id)}
-                className="flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-3 text-xs font-medium"
-                style={{
-                  backgroundColor: active ? 'var(--clip-teal)' : 'var(--bg-card)',
-                  borderColor: active ? 'var(--clip-teal-border)' : 'var(--border-subtle)',
-                  color: active ? '#ffffff' : 'var(--text-primary)',
-                }}
-              >
-                <FolderIcon size={12} />
-                <span dir="auto" className="max-w-[120px] truncate">
-                  {folder.name}
-                </span>
-                <span className="text-[10px] opacity-80">({count})</span>
-              </button>
-            );
-          })}
-
-          <button
-            type="button"
-            data-testid="add-folder-btn"
-            onClick={() => setShowNewFolderInput((v) => !v)}
-            className="flex h-8 shrink-0 items-center gap-1 rounded-full border border-dashed px-2.5 text-xs font-medium"
-            style={{
-              borderColor: 'var(--border-strong)',
-              color: 'var(--text-secondary)',
-            }}
-          >
-            <FolderPlus size={13} />
-            <span>Ordner</span>
-          </button>
-        </div>
-
-        {/* Create new folder inline */}
-        {showNewFolderInput && (
-          <div className="mt-1.5 flex items-center gap-1.5">
-            <input
-              type="text"
-              dir="auto"
-              data-testid="new-folder-input"
-              value={newFolderName}
-              onChange={(e) => setNewFolderName(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') handleCreateFolderSubmit();
-                if (e.key === 'Escape') setShowNewFolderInput(false);
-              }}
-              placeholder="Ordnername (z. B. TikTok, Favoriten …)"
-              autoFocus
-              className="h-9 flex-1 rounded-xl border px-3 text-sm outline-none"
-              style={{
-                backgroundColor: 'var(--bg-elevated)',
-                borderColor: 'var(--border-strong)',
-                color: 'var(--text-primary)',
-              }}
-            />
-            <button
-              type="button"
-              data-testid="confirm-new-folder-btn"
-              onClick={handleCreateFolderSubmit}
-              className="flex h-9 items-center justify-center rounded-xl px-3 text-xs font-semibold text-white"
-              style={{ backgroundColor: 'var(--clip-teal)' }}
-            >
-              Anlegen
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowNewFolderInput(false)}
-              className="flex h-9 w-9 items-center justify-center rounded-xl"
-              style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-secondary)' }}
-            >
-              <X size={15} />
-            </button>
-          </div>
-        )}
-
-        {/* Active custom folder rename/delete bar */}
-        {activeCreateFolderId && folderMap.has(activeCreateFolderId) && (
-          <div
-            className="mt-1.5 flex items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-xs"
-            style={{ backgroundColor: 'var(--bg-card)' }}
-          >
-            {editingFolderId === activeCreateFolderId ? (
-              <div className="flex flex-1 items-center gap-1.5">
-                <input
-                  type="text"
-                  dir="auto"
-                  value={draftFolderName}
-                  onChange={(e) => setDraftFolderName(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && draftFolderName.trim()) {
-                      onRenameFolder(activeCreateFolderId, draftFolderName.trim());
-                      setEditingFolderId(null);
-                    }
-                  }}
-                  autoFocus
-                  className="h-7 flex-1 rounded-lg border px-2 text-xs outline-none"
-                  style={{
-                    backgroundColor: 'var(--bg-elevated)',
-                    borderColor: 'var(--border-strong)',
-                    color: 'var(--text-primary)',
-                  }}
-                />
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (draftFolderName.trim()) {
-                      onRenameFolder(activeCreateFolderId, draftFolderName.trim());
-                    }
-                    setEditingFolderId(null);
-                  }}
-                  className="rounded-lg px-2 py-1 text-[11px] font-semibold text-white"
-                  style={{ backgroundColor: 'var(--clip-teal)' }}
-                >
-                  OK
-                </button>
-              </div>
-            ) : (
-              <>
-                <span className="flex items-center gap-1.5 font-medium" style={{ color: 'var(--text-secondary)' }}>
-                  <FolderIcon size={13} />
-                  <span>Ordner: {folderMap.get(activeCreateFolderId)!.name}</span>
-                </span>
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditingFolderId(activeCreateFolderId);
-                      setDraftFolderName(folderMap.get(activeCreateFolderId)!.name);
-                    }}
-                    className="rounded-lg px-2 py-1 text-[11px]"
-                    style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-secondary)' }}
-                  >
-                    Umbenennen
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onDeleteFolder(activeCreateFolderId);
-                      setSelectedFolderFilter(ALL_FILTER);
-                    }}
-                    className="rounded-lg px-2 py-1 text-[11px]"
-                    style={{ backgroundColor: 'rgba(240, 50, 75, 0.12)', color: 'var(--accent-red)' }}
-                  >
-                    Ordner entfernen
-                  </button>
-                </div>
-              </>
-            )}
-          </div>
         )}
       </div>
 
@@ -427,7 +546,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
       {busyMessage && (
         <div
           role="status"
-          className="mb-2 flex items-center gap-2 rounded-2xl border px-3.5 py-2.5 text-xs font-medium"
+          className="mb-3 flex items-center gap-2.5 rounded-2xl border px-3.5 py-2.5 text-xs font-medium"
           style={{
             backgroundColor: 'rgba(44, 156, 144, 0.14)',
             borderColor: 'rgba(44, 156, 144, 0.35)',
@@ -439,89 +558,234 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
         </div>
       )}
 
-      {/* Selection Header Bar */}
-      {selectionMode && visibleProjects.length > 0 && (
-        <div
-          className="mb-2 flex items-center justify-between rounded-xl px-3 py-1.5 text-xs"
-          style={{ backgroundColor: 'var(--bg-elevated)' }}
-        >
-          <span className="font-semibold">
-            {selectedIds.length} ausgewählt
-          </span>
-          <button
-            type="button"
-            data-testid="select-all-btn"
-            onClick={() => {
-              if (allVisibleSelected) {
-                setSelectedIds([]);
-              } else {
-                setSelectedIds(visibleProjects.map((p) => p.id));
-              }
-            }}
-            className="font-semibold"
-            style={{ color: 'var(--clip-teal-border)' }}
-          >
-            {allVisibleSelected ? 'Keine auswählen' : 'Alle auswählen'}
-          </button>
-        </div>
-      )}
+      {/* MAIN CONTENT: Folder Home Grid OR Inside a Folder / Search */}
+      <div className="flex-1 overflow-y-auto pb-6">
+        {openedFolder === null && !isSearching ? (
+          <div className="space-y-5">
+            {/* Folder Grid Section */}
+            <section aria-label="Ordner">
+              <div className="mb-2 flex items-center justify-between px-0.5">
+                <h2
+                  className="m-0 text-xs font-semibold tracking-wider uppercase"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  Meine Ordner
+                </h2>
+                <button
+                  type="button"
+                  data-testid="add-folder-btn"
+                  onClick={() => setShowNewFolderInput((v) => !v)}
+                  className="flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold"
+                  style={{
+                    backgroundColor: 'var(--bg-elevated)',
+                    color: 'var(--clip-teal-border)',
+                  }}
+                >
+                  <FolderPlus size={13} />
+                  <span>Neuer Ordner</span>
+                </button>
+              </div>
 
-      {/* Project List */}
-      <div className="flex-1 space-y-2.5 overflow-y-auto pb-6">
-        {visibleProjects.length === 0 ? (
-          <div
-            className="mt-8 rounded-3xl border border-dashed p-8 text-center"
-            style={{
-              backgroundColor: 'var(--bg-card)',
-              borderColor: 'var(--border-strong)',
-            }}
-          >
-            <p className="m-0 text-sm font-medium">
-              {selectedFolderFilter === ALL_FILTER
-                ? 'Noch keine Aufnahmen vorhanden.'
-                : 'In diesem Ordner sind noch keine Aufnahmen.'}
-            </p>
-            <p className="m-0 mt-1 text-xs" style={{ color: 'var(--text-secondary)' }}>
-              Tippe oben auf „Neu“ zum Aufnehmen oder auf „Import“, um mehrere Dateien gleichzeitig zu laden.
-            </p>
+              {/* Inline Create Folder Bar */}
+              {showNewFolderInput && (
+                <div className="mb-3 flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    dir="auto"
+                    data-testid="new-folder-input"
+                    value={newFolderName}
+                    onChange={(e) => setNewFolderName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') handleCreateFolderSubmit();
+                      if (e.key === 'Escape') setShowNewFolderInput(false);
+                    }}
+                    placeholder="Ordnername (z. B. Favoriten, TikTok …)"
+                    autoFocus
+                    className="h-10 flex-1 rounded-xl border px-3 text-sm outline-none"
+                    style={{
+                      backgroundColor: 'var(--bg-elevated)',
+                      borderColor: 'var(--border-strong)',
+                      color: 'var(--text-primary)',
+                    }}
+                  />
+                  <button
+                    type="button"
+                    data-testid="confirm-new-folder-btn"
+                    onClick={handleCreateFolderSubmit}
+                    className="flex h-10 items-center justify-center rounded-xl px-3.5 text-xs font-semibold text-white"
+                    style={{ backgroundColor: 'var(--clip-teal)' }}
+                  >
+                    Anlegen
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowNewFolderInput(false)}
+                    className="flex h-10 w-10 items-center justify-center rounded-xl"
+                    style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-secondary)' }}
+                  >
+                    <X size={15} />
+                  </button>
+                </div>
+              )}
+
+              {/* 2-Column iOS-Style Folder Cards */}
+              <div className="grid grid-cols-2 gap-2.5">
+                {/* Alle Aufnahmen */}
+                <button
+                  type="button"
+                  data-testid="folder-tab-all"
+                  onClick={() => setOpenedFolder(ALL_FILTER)}
+                  className="flex flex-col justify-between rounded-2xl border p-3.5 text-left transition-transform active:scale-[0.98]"
+                  style={{
+                    backgroundColor: 'var(--bg-card)',
+                    borderColor: 'var(--border-subtle)',
+                  }}
+                >
+                  <div className="flex items-center justify-between">
+                    <span
+                      className="flex h-9 w-9 items-center justify-center rounded-xl"
+                      style={{
+                        backgroundColor: 'rgba(240, 50, 75, 0.14)',
+                        color: 'var(--accent-red)',
+                      }}
+                    >
+                      <Layers size={18} />
+                    </span>
+                    <span className="text-lg font-bold tabular-nums">{projects.length}</span>
+                  </div>
+                  <div className="mt-3">
+                    <div className="truncate text-sm font-semibold">Alle Aufnahmen</div>
+                    <div className="mt-0.5 text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                      Gesamt {formatTimeShort(totalAllDuration)}
+                    </div>
+                  </div>
+                </button>
+
+                {/* Ohne Ordner */}
+                <button
+                  type="button"
+                  data-testid="folder-tab-unfiled"
+                  onClick={() => setOpenedFolder(UNFILED_FILTER)}
+                  className="flex flex-col justify-between rounded-2xl border p-3.5 text-left transition-transform active:scale-[0.98]"
+                  style={{
+                    backgroundColor: 'var(--bg-card)',
+                    borderColor: 'var(--border-subtle)',
+                  }}
+                >
+                  <div className="flex items-center justify-between">
+                    <span
+                      className="flex h-9 w-9 items-center justify-center rounded-xl"
+                      style={{
+                        backgroundColor: 'var(--bg-elevated)',
+                        color: 'var(--text-secondary)',
+                      }}
+                    >
+                      <Inbox size={18} />
+                    </span>
+                    <span className="text-lg font-bold tabular-nums">{unfiledProjects.length}</span>
+                  </div>
+                  <div className="mt-3">
+                    <div className="truncate text-sm font-semibold">Ohne Ordner</div>
+                    <div className="mt-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      Unsortiert
+                    </div>
+                  </div>
+                </button>
+
+                {/* User Custom Folders */}
+                {folders.map((folder) => {
+                  const inFolder = projects.filter((p) => p.folderId === folder.id);
+                  const folderDur = inFolder.reduce((s, p) => s + (p.totalDuration || 0), 0);
+                  return (
+                    <button
+                      key={folder.id}
+                      type="button"
+                      data-testid={`folder-tab-${folder.id}`}
+                      onClick={() => setOpenedFolder(folder.id)}
+                      className="flex flex-col justify-between rounded-2xl border p-3.5 text-left transition-transform active:scale-[0.98]"
+                      style={{
+                        backgroundColor: 'var(--bg-card)',
+                        borderColor: 'var(--border-subtle)',
+                      }}
+                    >
+                      <div className="flex items-center justify-between">
+                        <span
+                          className="flex h-9 w-9 items-center justify-center rounded-xl"
+                          style={{
+                            backgroundColor: 'rgba(31, 122, 112, 0.18)',
+                            color: 'var(--clip-teal-border)',
+                          }}
+                        >
+                          <FolderIcon size={18} />
+                        </span>
+                        <span className="text-lg font-bold tabular-nums">{inFolder.length}</span>
+                      </div>
+                      <div className="mt-3">
+                        <div dir="auto" className="truncate text-sm font-semibold">
+                          {folder.name}
+                        </div>
+                        <div
+                          className="mt-0.5 text-[11px] tabular-nums"
+                          style={{ color: 'var(--text-muted)' }}
+                        >
+                          {inFolder.length > 0 ? formatTimeShort(folderDur) : 'Leer'}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* Recent Recordings Quick Access */}
+            {projects.length > 0 && (
+              <section aria-label="Zuletzt bearbeitet">
+                <div className="mb-2 flex items-center justify-between px-0.5">
+                  <h2
+                    className="m-0 text-xs font-semibold tracking-wider uppercase"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    Zuletzt bearbeitet
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => setOpenedFolder(ALL_FILTER)}
+                    className="text-xs font-semibold"
+                    style={{ color: 'var(--clip-teal-border)' }}
+                  >
+                    Alle zeigen
+                  </button>
+                </div>
+                <div className="space-y-2">
+                  {projects.slice(0, 4).map((p) => renderProjectCard(p, true))}
+                </div>
+              </section>
+            )}
           </div>
         ) : (
-          visibleProjects.map((project) => {
-            const isActive = project.id === activeProjectId;
-            const isEditing = editingId === project.id;
-            const isConfirmingDelete = confirmDeleteId === project.id;
-            const isSelected = selectedIds.includes(project.id);
-            const folder = project.folderId ? folderMap.get(project.folderId) : undefined;
-            const starCount = project.bookmarks?.length ?? 0;
-
-            return (
+          /* Inside a Folder OR Active Search */
+          <div className="space-y-2.5">
+            {/* Custom Folder Rename / Remove Strip */}
+            {activeCreateFolderId && folderMap.has(activeCreateFolderId) && !isSearching && (
               <div
-                key={project.id}
-                data-testid={`project-card-${project.id}`}
-                className="rounded-2xl border p-3.5 transition-colors"
-                style={{
-                  backgroundColor: 'var(--bg-card)',
-                  borderColor: isSelected
-                    ? 'var(--accent-red)'
-                    : isActive
-                      ? 'var(--clip-teal-border)'
-                      : 'var(--border-subtle)',
-                }}
+                className="flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
+                style={{ backgroundColor: 'var(--bg-card)' }}
               >
-                {isEditing ? (
-                  <div className="flex items-center gap-2">
+                {editingFolderId === activeCreateFolderId ? (
+                  <div className="flex flex-1 items-center gap-1.5">
                     <input
                       type="text"
                       dir="auto"
-                      value={draftName}
-                      onChange={(e) => setDraftName(e.target.value)}
+                      value={draftFolderName}
+                      onChange={(e) => setDraftFolderName(e.target.value)}
                       onKeyDown={(e) => {
-                        if (e.key === 'Enter') commitRename(project.id);
-                        if (e.key === 'Escape') setEditingId(null);
+                        if (e.key === 'Enter' && draftFolderName.trim()) {
+                          onRenameFolder(activeCreateFolderId, draftFolderName.trim());
+                          setEditingFolderId(null);
+                        }
                       }}
                       autoFocus
-                      aria-label="Projektname"
-                      className="h-9 flex-1 rounded-xl border px-3 text-sm outline-none"
+                      className="h-8 flex-1 rounded-lg border px-2.5 text-xs outline-none"
                       style={{
                         backgroundColor: 'var(--bg-elevated)',
                         borderColor: 'var(--border-strong)',
@@ -530,180 +794,101 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                     />
                     <button
                       type="button"
-                      onClick={() => commitRename(project.id)}
-                      aria-label="Namen speichern"
-                      className="flex h-9 w-9 items-center justify-center rounded-xl text-white"
+                      onClick={() => {
+                        if (draftFolderName.trim()) {
+                          onRenameFolder(activeCreateFolderId, draftFolderName.trim());
+                        }
+                        setEditingFolderId(null);
+                      }}
+                      className="rounded-lg px-2.5 py-1.5 text-xs font-semibold text-white"
                       style={{ backgroundColor: 'var(--clip-teal)' }}
                     >
-                      <Check size={16} />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setEditingId(null)}
-                      aria-label="Abbrechen"
-                      className="flex h-9 w-9 items-center justify-center rounded-xl"
-                      style={{
-                        backgroundColor: 'var(--bg-elevated)',
-                        color: 'var(--text-secondary)',
-                      }}
-                    >
-                      <X size={16} />
+                      OK
                     </button>
                   </div>
                 ) : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (selectionMode) {
-                        toggleSelectId(project.id);
-                      } else {
-                        onOpenProject(project.id);
-                      }
-                    }}
-                    className="flex w-full items-center justify-between gap-2 text-left"
-                  >
-                    {selectionMode && (
-                      <span
-                        className="mr-1 flex shrink-0 items-center"
+                  <>
+                    <span className="font-medium" style={{ color: 'var(--text-secondary)' }}>
+                      Ordner verwalten
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingFolderId(activeCreateFolderId);
+                          setDraftFolderName(folderMap.get(activeCreateFolderId)!.name);
+                        }}
+                        className="rounded-lg px-2.5 py-1 text-[11px] font-medium"
+                        style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-secondary)' }}
+                      >
+                        Umbenennen
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onDeleteFolder(activeCreateFolderId);
+                          setOpenedFolder(null);
+                        }}
+                        className="rounded-lg px-2.5 py-1 text-[11px] font-medium"
                         style={{
-                          color: isSelected ? 'var(--accent-red)' : 'var(--text-muted)',
+                          backgroundColor: 'rgba(240, 50, 75, 0.12)',
+                          color: 'var(--accent-red)',
                         }}
                       >
-                        {isSelected ? <CheckSquare size={20} /> : <Square size={20} />}
-                      </span>
-                    )}
-
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5">
-                        <span dir="auto" className="truncate text-base font-semibold">
-                          {project.name}
-                        </span>
-                        {folder && selectedFolderFilter === ALL_FILTER && (
-                          <span
-                            className="flex shrink-0 items-center gap-0.5 rounded-full px-2 py-0.5 text-[10px] font-medium"
-                            style={{
-                              backgroundColor: 'var(--bg-elevated)',
-                              color: 'var(--text-secondary)',
-                            }}
-                          >
-                            <FolderIcon size={9} />
-                            <span className="max-w-[72px] truncate">{folder.name}</span>
-                          </span>
-                        )}
-                      </div>
-                      <div
-                        className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs tabular-nums"
-                        style={{ color: 'var(--text-secondary)' }}
-                      >
-                        <span className="flex items-center gap-1">
-                          <Clock size={12} /> {formatTimeShort(project.totalDuration)}
-                        </span>
-                        <span>
-                          {project.clipIds.length}{' '}
-                          {project.clipIds.length === 1 ? 'Abschnitt' : 'Abschnitte'}
-                        </span>
-                        {starCount > 0 && (
-                          <span className="flex items-center gap-0.5 font-semibold" style={{ color: '#f5b82e' }}>
-                            <Star size={11} fill="#f5b82e" color="#f5b82e" /> {starCount}
-                          </span>
-                        )}
-                        <span>{formatDateGerman(project.createdAt)}</span>
-                      </div>
+                        Entfernen
+                      </button>
                     </div>
-                    {!selectionMode && (
-                      <ChevronRight size={18} style={{ color: 'var(--text-muted)' }} />
-                    )}
-                  </button>
-                )}
-
-                {/* Per-card Action Strip (hidden in multi-select mode) */}
-                {!isEditing && !selectionMode && (
-                  <div
-                    className="mt-3 flex flex-wrap items-center justify-end gap-1.5 border-t pt-2.5"
-                    style={{ borderColor: 'var(--border-subtle)' }}
-                  >
-                    {isConfirmingDelete ? (
-                      <>
-                        <span className="mr-auto text-xs" style={{ color: 'var(--accent-red)' }}>
-                          Wirklich löschen?
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onDeleteProject(project.id);
-                            setConfirmDeleteId(null);
-                          }}
-                          className="rounded-lg px-2.5 py-1 text-xs font-semibold text-white"
-                          style={{ backgroundColor: 'var(--accent-red)' }}
-                        >
-                          Löschen
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteId(null)}
-                          className="rounded-lg px-2.5 py-1 text-xs"
-                          style={{
-                            backgroundColor: 'var(--bg-elevated)',
-                            color: 'var(--text-secondary)',
-                          }}
-                        >
-                          Abbrechen
-                        </button>
-                      </>
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => setMoveTargetIds([project.id])}
-                          className="flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium"
-                          style={{
-                            backgroundColor: 'var(--bg-elevated)',
-                            color: 'var(--text-secondary)',
-                          }}
-                        >
-                          <FolderInput size={13} /> Ordner
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => startRename(project)}
-                          className="flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium"
-                          style={{
-                            backgroundColor: 'var(--bg-elevated)',
-                            color: 'var(--text-secondary)',
-                          }}
-                        >
-                          <Edit3 size={13} /> Name
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onDuplicateProject(project.id)}
-                          className="flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium"
-                          style={{
-                            backgroundColor: 'var(--bg-elevated)',
-                            color: 'var(--text-secondary)',
-                          }}
-                        >
-                          <Copy size={13} /> Kopie
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteId(project.id)}
-                          aria-label="Projekt löschen"
-                          className="flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium"
-                          style={{
-                            backgroundColor: 'rgba(240, 50, 75, 0.12)',
-                            color: 'var(--accent-red)',
-                          }}
-                        >
-                          <Trash2 size={13} />
-                        </button>
-                      </>
-                    )}
-                  </div>
+                  </>
                 )}
               </div>
-            );
-          })
+            )}
+
+            {/* Selection Header Bar */}
+            {selectionMode && visibleProjects.length > 0 && (
+              <div
+                className="flex items-center justify-between rounded-xl px-3 py-2 text-xs"
+                style={{ backgroundColor: 'var(--bg-elevated)' }}
+              >
+                <span className="font-semibold">{selectedIds.length} ausgewählt</span>
+                <button
+                  type="button"
+                  data-testid="select-all-btn"
+                  onClick={() => {
+                    if (allVisibleSelected) {
+                      setSelectedIds([]);
+                    } else {
+                      setSelectedIds(visibleProjects.map((p) => p.id));
+                    }
+                  }}
+                  className="font-semibold"
+                  style={{ color: 'var(--clip-teal-border)' }}
+                >
+                  {allVisibleSelected ? 'Keine auswählen' : 'Alle auswählen'}
+                </button>
+              </div>
+            )}
+
+            {visibleProjects.length === 0 ? (
+              <div
+                className="mt-8 rounded-3xl border border-dashed p-8 text-center"
+                style={{
+                  backgroundColor: 'var(--bg-card)',
+                  borderColor: 'var(--border-strong)',
+                }}
+              >
+                <p className="m-0 text-sm font-medium">
+                  {isSearching
+                    ? 'Keine passende Aufnahme gefunden.'
+                    : 'In diesem Ordner sind noch keine Aufnahmen.'}
+                </p>
+                <p className="m-0 mt-1 text-xs" style={{ color: 'var(--text-secondary)' }}>
+                  Tippe oben auf „Neu“ oder „Import“, um Aufnahmen direkt hier hinzuzufügen.
+                </p>
+              </div>
+            ) : (
+              visibleProjects.map((project) => renderProjectCard(project, false))
+            )}
+          </div>
         )}
       </div>
 
@@ -711,7 +896,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
       {selectionMode && selectedIds.length > 0 && (
         <div
           data-testid="multi-action-bar"
-          className="mb-2 space-y-2 rounded-2xl border p-2.5"
+          className="mb-2 space-y-2 rounded-2xl border p-2.5 shadow-lg"
           style={{
             backgroundColor: 'var(--bg-card)',
             borderColor: 'var(--border-strong)',
@@ -730,7 +915,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                 className="flex-1 rounded-xl py-2 text-xs font-semibold text-white"
                 style={{ backgroundColor: 'var(--clip-teal)' }}
               >
-                {selectedIds.length}× als MP3 teilen / sichern
+                {selectedIds.length}× MP3 teilen / sichern
               </button>
               <button
                 type="button"
@@ -743,7 +928,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                 className="flex-1 rounded-xl py-2 text-xs font-semibold"
                 style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-primary)' }}
               >
-                {selectedIds.length}× als WAV
+                {selectedIds.length}× WAV
               </button>
             </div>
           )}
@@ -853,7 +1038,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                 className="flex w-full items-center gap-2 rounded-xl px-3 py-2.5 text-left text-sm font-medium"
                 style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-primary)' }}
               >
-                <FolderIcon size={15} />
+                <Inbox size={15} />
                 <span>Ohne Ordner</span>
               </button>
 
@@ -877,7 +1062,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
 
               {folders.length === 0 && (
                 <p className="m-0 py-2 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
-                  Erstelle zuerst oben einen Ordner über „+ Ordner“.
+                  Erstelle zuerst auf der Ordner-Startseite einen neuen Ordner.
                 </p>
               )}
             </div>
