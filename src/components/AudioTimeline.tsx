@@ -8,13 +8,14 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { Music, Plus, Scissors, ZoomIn, ZoomOut } from 'lucide-react';
+import { Music, Plus, Scissors, Star, ZoomIn, ZoomOut, BookmarkPlus, X } from 'lucide-react';
 import {
   getClipEffectiveDuration,
   getClipGapBefore,
   hasCustomClipEffects,
   type AudioClip,
   type BackgroundMusic,
+  type TimelineBookmark,
 } from '../types';
 
 export interface AudioTimelineHandle {
@@ -39,6 +40,10 @@ interface AudioTimelineProps {
   isPlaying: boolean;
   targetDuration: number | null;
   canSplitAtPlayhead: boolean;
+  bookmarks?: TimelineBookmark[];
+  onToggleBookmarkAtPlayhead?: () => void;
+  onDeleteBookmark?: (bookmarkId: string) => void;
+  onSaveRegionAsProject?: (startSec: number, endSec: number) => void;
   onSelectClip: (clipId: string | null) => void;
   onSelectMusic: () => void;
   onAddMusicClick: () => void;
@@ -244,6 +249,10 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
       isPlaying,
       targetDuration,
       canSplitAtPlayhead,
+      bookmarks = [],
+      onToggleBookmarkAtPlayhead,
+      onDeleteBookmark,
+      onSaveRegionAsProject,
       onSelectClip,
       onSelectMusic,
       onAddMusicClick,
@@ -265,6 +274,8 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
 
     const [containerWidth, setContainerWidth] = useState(360);
     const [manualZoomPx, setManualZoomPx] = useState<number | null>(null);
+    const [partStartSec, setPartStartSec] = useState<number | null>(null);
+    const [partEndSec, setPartEndSec] = useState<number | null>(null);
 
     const rawTotalSec = useMemo(
       () => clips.reduce((s, c) => s + getClipGapBefore(c) + getClipEffectiveDuration(c), 0),
@@ -649,7 +660,50 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
                       </div>
                     );
                   })}
+
+                  {/* Starred Favorite Points on Timeline Ruler */}
+                  {bookmarks.map((bm) => {
+                    const bx = timeToX(bm.time);
+                    return (
+                      <button
+                        key={bm.id}
+                        type="button"
+                        data-testid={`timeline-bookmark-${bm.id}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSeek(bm.time);
+                          if (scrollRef.current) {
+                            ignoreScrollUntilRef.current = performance.now() + 260;
+                            lastProgrammaticTargetRef.current = bx;
+                            scrollRef.current.scrollTo({ left: bx, behavior: 'smooth' });
+                          }
+                        }}
+                        title={`Favorit bei ${formatRulerTick(Math.round(bm.time))}`}
+                        className="absolute top-0 z-10 flex -translate-x-1/2 flex-col items-center"
+                        style={{ left: `${bx}px` }}
+                      >
+                        <Star size={12} fill="#f5b82e" color="#f5b82e" />
+                        <span
+                          className="mt-0.5 h-3 w-[2px] rounded-full"
+                          style={{ backgroundColor: '#f5b82e' }}
+                        />
+                      </button>
+                    );
+                  })}
                 </div>
+
+                {/* Highlighted Partial-Save Region Overlay */}
+                {partStartSec !== null && partEndSec !== null && partEndSec > partStartSec + 0.1 && (
+                  <div
+                    className="pointer-events-none absolute top-6 bottom-9 z-10 rounded-xl border-2"
+                    style={{
+                      left: `${timeToX(partStartSec)}px`,
+                      width: `${Math.max(8, timeToX(partEndSec) - timeToX(partStartSec))}px`,
+                      backgroundColor: 'rgba(245, 184, 46, 0.16)',
+                      borderColor: '#f5b82e',
+                    }}
+                  />
+                )}
 
                 {/* SPUR 1: Voiceover Clips Track */}
                 <div
@@ -871,6 +925,67 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
               </button>
             )}
 
+            {onToggleBookmarkAtPlayhead && (
+              <button
+                type="button"
+                data-testid="toggle-bookmark-btn"
+                onClick={onToggleBookmarkAtPlayhead}
+                className="flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-semibold transition-transform active:scale-95"
+                style={{
+                  backgroundColor: bookmarks.some((b) => Math.abs(b.time - playheadTime) < 0.75)
+                    ? 'rgba(245, 184, 46, 0.25)'
+                    : 'var(--bg-elevated)',
+                  color: bookmarks.some((b) => Math.abs(b.time - playheadTime) < 0.75)
+                    ? '#f5b82e'
+                    : 'var(--text-primary)',
+                }}
+                title="Favoriten-Stern an aktueller Stelle setzen oder entfernen"
+              >
+                <Star
+                  size={11}
+                  fill={
+                    bookmarks.some((b) => Math.abs(b.time - playheadTime) < 0.75)
+                      ? '#f5b82e'
+                      : 'none'
+                  }
+                  color="#f5b82e"
+                />
+                <span>Favorit</span>
+              </button>
+            )}
+
+            {onSaveRegionAsProject && savedDuration > 0.3 && (
+              <button
+                type="button"
+                data-testid="mark-part-btn"
+                onClick={() => {
+                  const clamped = Math.max(0, Math.min(savedDuration, playheadTime));
+                  if (partStartSec === null) {
+                    setPartStartSec(clamped);
+                    setPartEndSec(Math.min(savedDuration, clamped + Math.min(15, savedDuration - clamped)));
+                  } else if (partEndSec === null || Math.abs(clamped - partStartSec) < 0.2) {
+                    setPartStartSec(null);
+                    setPartEndSec(null);
+                  } else if (clamped < partStartSec) {
+                    setPartEndSec(partStartSec);
+                    setPartStartSec(clamped);
+                  } else {
+                    setPartEndSec(clamped);
+                  }
+                }}
+                className="flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-semibold transition-transform active:scale-95"
+                style={{
+                  backgroundColor:
+                    partStartSec !== null ? 'rgba(245, 184, 46, 0.22)' : 'var(--bg-elevated)',
+                  color: partStartSec !== null ? '#f5b82e' : 'var(--text-primary)',
+                }}
+                title="Start- und Endpunkt für Teil-Speicherung setzen"
+              >
+                <BookmarkPlus size={11} />
+                <span>{partStartSec === null ? 'Teil markieren' : 'Ende hier'}</span>
+              </button>
+            )}
+
             {(savedDuration > 25 || manualZoomPx !== null) && (
               <div className="flex items-center gap-1">
                 <button
@@ -938,6 +1053,119 @@ export const AudioTimeline = forwardRef<AudioTimelineHandle, AudioTimelineProps>
             ) : (
               <span>Wischen zum Spulen · Rechts = Pause</span>
             )}
+          </div>
+        )}
+
+        {/* Partial-Save Confirm Strip when a region [start .. end] is marked */}
+        {partStartSec !== null &&
+          partEndSec !== null &&
+          partEndSec > partStartSec + 0.1 &&
+          onSaveRegionAsProject &&
+          !isRecording && (
+            <div
+              data-testid="save-part-bar"
+              className="mt-1.5 flex items-center justify-between gap-2 rounded-xl border px-2.5 py-1.5 text-[11px]"
+              style={{
+                backgroundColor: 'rgba(245, 184, 46, 0.12)',
+                borderColor: 'rgba(245, 184, 46, 0.45)',
+              }}
+            >
+              <span className="font-medium tabular-nums" style={{ color: '#f5b82e' }}>
+                Teil: {formatRulerTick(Math.round(partStartSec))} – {formatRulerTick(Math.round(partEndSec))} (
+                {(partEndSec - partStartSec).toFixed(1).replace('.', ',')}s)
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="confirm-save-part-btn"
+                  onClick={() => {
+                    onSaveRegionAsProject(partStartSec, partEndSec);
+                    setPartStartSec(null);
+                    setPartEndSec(null);
+                  }}
+                  className="rounded-lg px-2.5 py-1 text-[11px] font-semibold text-black"
+                  style={{ backgroundColor: '#f5b82e' }}
+                >
+                  Nur Teil speichern
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPartStartSec(null);
+                    setPartEndSec(null);
+                  }}
+                  aria-label="Markierung abbrechen"
+                  className="flex h-6 w-6 items-center justify-center rounded-lg"
+                  style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-secondary)' }}
+                >
+                  <X size={12} />
+                </button>
+              </div>
+            </div>
+          )}
+
+        {/* Starred Favorite Points Quick-Jump Strip */}
+        {bookmarks.length > 0 && !isRecording && (
+          <div
+            data-testid="bookmarks-strip"
+            className="timeline-scroll mt-1.5 flex items-center gap-1.5 overflow-x-auto pb-0.5"
+            style={{ WebkitOverflowScrolling: 'touch' }}
+          >
+            {bookmarks.map((bm) => (
+              <div
+                key={bm.id}
+                className="flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold tabular-nums"
+                style={{
+                  backgroundColor: 'rgba(245, 184, 46, 0.12)',
+                  borderColor: 'rgba(245, 184, 46, 0.35)',
+                  color: '#f5b82e',
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSeek(bm.time);
+                    const bx = timeToX(bm.time);
+                    if (scrollRef.current) {
+                      ignoreScrollUntilRef.current = performance.now() + 260;
+                      lastProgrammaticTargetRef.current = bx;
+                      scrollRef.current.scrollTo({ left: bx, behavior: 'smooth' });
+                    }
+                  }}
+                  className="flex items-center gap-1"
+                >
+                  <Star size={10} fill="#f5b82e" color="#f5b82e" />
+                  <span>{formatRulerTick(Math.round(bm.time))}</span>
+                </button>
+                {onSaveRegionAsProject && (
+                  <button
+                    type="button"
+                    title="Kleinen Ausschnitt ab diesem Stern speichern"
+                    onClick={() => {
+                      const s = Math.max(0, bm.time - 2);
+                      const e = Math.min(savedDuration, bm.time + 15);
+                      if (e > s + 0.2) {
+                        setPartStartSec(s);
+                        setPartEndSec(e);
+                      }
+                    }}
+                    className="ml-0.5 rounded px-1 text-[9px] underline opacity-85"
+                  >
+                    Teil
+                  </button>
+                )}
+                {onDeleteBookmark && (
+                  <button
+                    type="button"
+                    onClick={() => onDeleteBookmark(bm.id)}
+                    aria-label="Favorit entfernen"
+                    className="ml-0.5 opacity-70 hover:opacity-100"
+                  >
+                    <X size={10} />
+                  </button>
+                )}
+              </div>
+            ))}
           </div>
         )}
       </div>

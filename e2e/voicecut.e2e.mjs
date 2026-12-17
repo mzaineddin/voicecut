@@ -140,6 +140,37 @@ async function main() {
     });
 
     await page.goto(baseUrl, { waitUntil: 'networkidle' });
+
+    // 0a. Fresh app launch opens directly in Main Menu (Ordner, Mehrfach-Import, Mehrfach-Auswahl!)
+    console.log('Check 0a: App-Start im Hauptmenü, Ordner, Mehrfach-Import & Multi-Auswahl...');
+    await page.getByTestId('projects-menu-view').waitFor({ state: 'visible', timeout: 10000 });
+    await page.getByTestId('add-folder-btn').click();
+    await page.getByTestId('new-folder-input').fill('Favoriten');
+    await page.getByTestId('confirm-new-folder-btn').click();
+    await page.getByRole('button', { name: /Favoriten/ }).waitFor({ state: 'visible', timeout: 5000 });
+
+    // Batch-import 2 separate files at once -> creates 2 separate projects!
+    const batchWav1 = createSampleWavBuffer(0.7, 330);
+    const batchWav2 = createSampleWavBuffer(0.7, 440);
+    await page.getByTestId('batch-import-input').setInputFiles([
+      { name: 'Batch-Teil-A.wav', mimeType: 'audio/wav', buffer: batchWav1 },
+      { name: 'Batch-Teil-B.wav', mimeType: 'audio/wav', buffer: batchWav2 },
+    ]);
+    await page.getByText('Batch-Teil-A').waitFor({ state: 'visible', timeout: 10000 });
+    await page.getByText('Batch-Teil-B').waitFor({ state: 'visible', timeout: 10000 });
+
+    // Multi-select both imported projects and move them to folder "Favoriten"
+    await page.getByTestId('toggle-select-mode-btn').click();
+    await page.getByText('Batch-Teil-A').click();
+    await page.getByText('Batch-Teil-B').click();
+    await page.getByTestId('multi-move-btn').click();
+    await page.getByTestId('move-folder-modal').getByText('Favoriten').click();
+    await page.getByRole('button', { name: /Favoriten \(2\)/ }).waitFor({ state: 'visible', timeout: 5000 });
+    console.log('  ✓ Menü-Start, Ordner, 2× separater Mehrfach-Import & Multi-Verschieben OK');
+
+    // Now open a fresh editor via "Neu" button
+    await page.getByTestId('folder-tab-all').click();
+    await page.getByTestId('new-project-btn').click();
     await page.getByTestId('record-btn').waitFor({ state: 'visible', timeout: 10000 });
 
     // 0. Beginner Screen + Teleprompter
@@ -194,6 +225,17 @@ async function main() {
     const durAfter3 = parseDisplayDuration(await page.getByTestId('duration-display').innerText());
     assert(durAfter1 > 0.4 && durAfter2 > durAfter1 && durAfter3 > durAfter1 + 1.0, 'Recording durations invalid');
     console.log(`  ✓ 3 Clips, 630ms Anti-Abbruch & Sofort-Folgeaufnahme OK (Gesamt: ${durAfter3.toFixed(2)}s)`);
+
+    // Starred Favorite Point & Partial Save ("Nur Teil speichern") Test
+    await page.getByTestId('toggle-bookmark-btn').click();
+    await page.getByTestId('bookmarks-strip').waitFor({ state: 'visible', timeout: 4000 });
+    await page.getByTestId('jump-to-start-btn').click();
+    await page.waitForTimeout(300);
+    await page.getByTestId('mark-part-btn').click();
+    await page.getByTestId('confirm-save-part-btn').waitFor({ state: 'visible', timeout: 4000 });
+    await page.getByTestId('confirm-save-part-btn').click();
+    await page.waitForTimeout(300);
+    console.log('  ✓ Favoriten-Stern & „Nur Teil speichern“ OK');
 
     // Audio Import Test (Spur 1)
     console.log('Check 5b: Externes Audio als Clip importieren (Spur 1)...');

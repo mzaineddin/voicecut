@@ -140,11 +140,29 @@ export interface BackgroundMusic {
   peaks: number[];
 }
 
+export interface Folder {
+  id: string;
+  name: string;
+  createdAt: number;
+}
+
+export interface TimelineBookmark {
+  id: string;
+  /** Timeline position in seconds */
+  time: number;
+  label?: string;
+  createdAt: number;
+}
+
 export interface Project {
   id: string;
   name: string;
   createdAt: number;
   updatedAt: number;
+  /** Optional folder ID (null/undefined = Ohne Ordner) */
+  folderId?: string | null;
+  /** Starred favorite moments / points on the timeline */
+  bookmarks?: TimelineBookmark[];
   /** Ordered list of clip IDs */
   clipIds: string[];
   /** Cached effective total duration in seconds */

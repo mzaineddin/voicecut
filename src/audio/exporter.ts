@@ -916,6 +916,38 @@ export async function shareAudioFile(result: ExportResult): Promise<'shared' | '
   }
 }
 
+export async function shareMultipleAudioFiles(
+  results: ExportResult[],
+): Promise<'shared' | 'cancelled' | 'unsupported'> {
+  if (results.length === 0) return 'unsupported';
+  if (results.length === 1) return shareAudioFile(results[0]);
+  if (typeof navigator === 'undefined' || typeof navigator.share !== 'function') {
+    return 'unsupported';
+  }
+  const files = results.map((r) => new File([r.blob], r.filename, { type: r.mimeType }));
+  if (typeof navigator.canShare === 'function') {
+    try {
+      if (!navigator.canShare({ files })) {
+        return 'unsupported';
+      }
+    } catch {
+      return 'unsupported';
+    }
+  }
+  try {
+    await navigator.share({
+      files,
+      title: `${files.length} VoiceCut-Dateien`,
+    });
+    return 'shared';
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      return 'cancelled';
+    }
+    throw err;
+  }
+}
+
 /**
  * Direct browser download fallback (works on desktop and Safari).
  */

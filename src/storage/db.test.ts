@@ -1,17 +1,23 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import {
   createDefaultProject,
+  createFolder,
+  deleteFolder,
   deleteProject,
   duplicateProject,
   ensureInitialProject,
   getProject,
   getProjectClips,
+  listFolders,
   listProjects,
+  moveProjectsToFolder,
   removeClipAndUpdateProject,
+  renameFolder,
   renameProject,
   resetDbConnection,
   saveClipAndUpdateProject,
   saveProject,
+  saveProjectWithClips,
 } from './db';
 import type { AudioClip } from '../types';
 
@@ -134,5 +140,26 @@ describe('VoiceCut IndexedDB Storage', () => {
     const reopenedAgain = await ensureInitialProject({ startFreshOnNewSession: true });
     expect(reopenedAgain.project.id).toBe(reopened.project.id);
     expect((await listProjects()).length).toBe(2);
+  });
+
+  it('supports folders (create, rename, move projects, delete without losing recordings) and saveProjectWithClips', async () => {
+    const fld = await createFolder('Favoriten');
+    expect((await listFolders()).map((f) => f.name)).toContain('Favoriten');
+
+    await renameFolder(fld.id, 'Highlights');
+    expect((await listFolders()).find((f) => f.id === fld.id)?.name).toBe('Highlights');
+
+    const p1 = createDefaultProject('Aufnahme 1');
+    const c1 = makeDummyClip('c_part', p1.id, 4.5);
+    await saveProjectWithClips(p1, [c1]);
+
+    await moveProjectsToFolder([p1.id], fld.id);
+    expect((await getProject(p1.id))?.folderId).toBe(fld.id);
+
+    // Deleting folder keeps the recording safely under unfiled (folderId = null)
+    await deleteFolder(fld.id);
+    expect((await listFolders()).find((f) => f.id === fld.id)).toBeUndefined();
+    expect((await getProject(p1.id))?.folderId).toBeNull();
+    expect((await getProjectClips((await getProject(p1.id))!)).length).toBe(1);
   });
 });

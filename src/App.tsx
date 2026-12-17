@@ -27,8 +27,10 @@ import {
   type BackgroundMusic,
   type BrowserCapabilities,
   type ExportFormat,
+  type Folder,
   type Project,
   type ThemeMode,
+  type TimelineBookmark,
   type VoicePreset,
 } from './types';
 import {
@@ -36,20 +38,36 @@ import {
   saveEdit,
   type EditorData,
   createDefaultProject,
+  createFolder,
+  deleteFolder,
+  deleteMultipleProjects,
   deleteProject,
   duplicateProject,
   ensureInitialProject,
   getProject,
   getProjectClips,
   getProjectMusic,
+  getSessionProjectId,
+  listFolders,
   listProjects,
+  moveProjectsToFolder,
+  renameFolder,
   renameProject,
   saveProject,
+  saveProjectWithClips,
   setLastProjectId,
 } from './storage/db';
 import { detectBrowserCapabilities } from './audio/capabilities';
 import { decodeBlobToAudioBuffer, extractWaveformPeaks } from './audio/processor';
-import { encodeMp3Blob } from './audio/exporter';
+import { mergeClipsToPCM, sliceTimelineWindow } from './audio/render';
+import {
+  downloadAudioFile,
+  encodeMp3Blob,
+  exportLongTimelineStreaming,
+  exportPCMToFormat,
+  shareMultipleAudioFiles,
+  type ExportResult,
+} from './audio/exporter';
 import { translateMicError, VoiceRecorder, type RecordingResult } from './audio/recorder';
 import { TimelinePlayer } from './audio/player';
 import {
@@ -93,10 +111,15 @@ export default function App() {
     loadDefaultExportFormat,
   );
   const [startFreshOnLaunch, setStartFreshOnLaunch] = useState<boolean>(loadStartFreshOnLaunch);
-  const [view, setView] = useState<'recorder' | 'projects'>('recorder');
+  // Start in the main menu on fresh app launch; stay in the open editor on same-session reload!
+  const [view, setView] = useState<'recorder' | 'projects'>(() =>
+    getSessionProjectId() ? 'recorder' : 'projects',
+  );
   const [isLoading, setIsLoading] = useState(true);
 
   const [projects, setProjects] = useState<Project[]>([]);
+  const [folders, setFolders] = useState<Folder[]>([]);
+  const [menuBusyMessage, setMenuBusyMessage] = useState<string | null>(null);
   const [editor, setEditor] = useState<EditorData | null>(null);
   const project = editor?.project;
   const clips = editor?.clips ?? [];
@@ -198,8 +221,9 @@ export default function App() {
   }, [theme]);
 
   const refreshProjectList = useCallback(async () => {
-    const all = await listProjects();
+    const [all, allFolders] = await Promise.all([listProjects(), listFolders()]);
     setProjects(all);
+    setFolders(allFolders);
   }, []);
 
   const savedTotalDuration = useMemo(
@@ -503,13 +527,17 @@ export default function App() {
 
     void (async () => {
       try {
-        const [caps, initial] = await Promise.all([
+        const [caps, initial, allProjects, allFolders] = await Promise.all([
           detectBrowserCapabilities(),
           ensureInitialProject({ startFreshOnNewSession: loadStartFreshOnLaunch() }),
+          listProjects(),
+          listFolders(),
         ]);
         const history = await loadHistory(initial.project.id, initial.clips, initial.music);
         if (!active) return;
         setCapabilities(caps);
+        setProjects(allProjects.length > 0 ? allProjects : [initial.project]);
+        setFolders(allFolders);
         publish({ ...initial, history }, 'load');
         const total = initial.clips.reduce((s, c) => s + getClipTimelineSpan(c), 0);
         livePlayheadRef.current = total;
@@ -613,76 +641,89 @@ export default function App() {
     publish({ ...data, project: { ...data.project, ...nextPatch, updatedAt: Date.now() } }, 'defer');
   }, [edit, publish]);
 
-  // Import external audio or video file (even 40-90 min recordings!) as a Voice Clip on Spur 1!
-  const handleImportVoiceFile = useCallback(
-    async (file: File | undefined) => {
-      if (!file || !project || isRecording) return;
+  // Import one or multiple external audio/video files as clips on Spur 1!
+  const handleImportVoiceFiles = useCallback(
+    async (files: File[]) => {
+      if (files.length === 0 || !project || isRecording) return;
       setErrorBanner(null);
       setIsProcessingClip(true);
-      const sizeMb = (file.size / (1024 * 1024)).toFixed(1).replace('.', ',');
-      setImportStatus(
-        file.size > 8 * 1024 * 1024
-          ? `Lange Datei (${sizeMb} MB) wird dekodiert … Bitte kurz warten`
-          : 'Audiodatei wird geladen …',
-      );
       try {
-        // Clone a detached Blob slice first so iOS Safari never invalidates an iCloud file handle!
-        const safeBlob = file.slice(0, file.size, file.type || 'audio/mp4');
         const ctx = await playerRef.current?.ensureContext();
-        const decoded = await decodeBlobToAudioBuffer(safeBlob, ctx);
-        const duration = decoded.duration;
-        if (!Number.isFinite(duration) || duration <= 0.05) {
+        const addedClips: AudioClip[] = [];
+
+        for (let idx = 0; idx < files.length; idx++) {
+          const file = files[idx];
+          const sizeMb = (file.size / (1024 * 1024)).toFixed(1).replace('.', ',');
+          const prefix = files.length > 1 ? `(${idx + 1}/${files.length}) ` : '';
+          setImportStatus(
+            file.size > 8 * 1024 * 1024
+              ? `${prefix}Lange Datei (${sizeMb} MB) wird dekodiert … Bitte kurz warten`
+              : `${prefix}Audiodatei wird geladen …`,
+          );
+
+          const safeBlob = file.slice(0, file.size, file.type || 'audio/mp4');
+          const decoded = await decodeBlobToAudioBuffer(safeBlob, ctx);
+          const duration = decoded.duration;
+          if (!Number.isFinite(duration) || duration <= 0.05) {
+            continue;
+          }
+          const peaks = extractWaveformPeaks(decoded);
+          const cleanLabel = file.name.replace(/\.[^.]+$/, '').slice(0, 32);
+
+          const isVideoFile =
+            file.type.startsWith('video/') || /\.(mp4|mov|m4v|3gp|webm)$/i.test(file.name);
+          let storedBlob: Blob = safeBlob;
+          let storedMime = file.type || 'audio/mp4';
+          if (isVideoFile && file.size > 25 * 1024 * 1024) {
+            try {
+              setImportStatus(`${prefix}Audiospur wird aus Video extrahiert …`);
+              const compactMp3 = await encodeMp3Blob(
+                {
+                  sampleRate: decoded.sampleRate,
+                  channels: [decoded.getChannelData(0)],
+                  length: decoded.length,
+                  duration: decoded.duration,
+                },
+                128,
+                (pct) => setImportStatus(`${prefix}Audiospur wird aus Video extrahiert … ${pct} %`),
+              );
+              if (compactMp3.size > 0 && compactMp3.size < safeBlob.size) {
+                storedBlob = compactMp3;
+                storedMime = 'audio/mpeg';
+              }
+            } catch {
+              // Keep original blob if compaction fails
+            }
+          }
+
+          const newClip: AudioClip = {
+            id: createId('clip'),
+            projectId: project.id,
+            blob: storedBlob,
+            mimeType: storedMime,
+            duration,
+            trimStart: 0,
+            trimEnd: duration,
+            peaks,
+            createdAt: Date.now() + idx,
+            label: cleanLabel,
+          };
+
+          playerRef.current?.cacheBuffer(newClip.id, decoded);
+          addedClips.push(newClip);
+        }
+
+        if (addedClips.length === 0) {
           throw new Error('Die Audiodatei ist zu kurz oder beschädigt.');
         }
-        const peaks = extractWaveformPeaks(decoded);
-        const cleanLabel = file.name.replace(/\.[^.]+$/, '').slice(0, 32);
-
-        // For large video files (> 25 MB, e.g. 60-min iPhone videos), store ONLY the extracted
-        // compact audio track in IndexedDB instead of gigabytes of video frames!
-        const isVideoFile =
-          file.type.startsWith('video/') || /\.(mp4|mov|m4v|3gp|webm)$/i.test(file.name);
-        let storedBlob: Blob = safeBlob;
-        let storedMime = file.type || 'audio/mp4';
-        if (isVideoFile && file.size > 25 * 1024 * 1024) {
-          try {
-            setImportStatus('Audiospur wird aus Video extrahiert …');
-            const compactMp3 = await encodeMp3Blob(
-              {
-                sampleRate: decoded.sampleRate,
-                channels: [decoded.getChannelData(0)],
-                length: decoded.length,
-                duration: decoded.duration,
-              },
-              128,
-              (pct) => setImportStatus(`Audiospur wird aus Video extrahiert … ${pct} %`),
-            );
-            if (compactMp3.size > 0 && compactMp3.size < safeBlob.size) {
-              storedBlob = compactMp3;
-              storedMime = 'audio/mpeg';
-            }
-          } catch {
-            // Keep original blob if compaction fails
-          }
-        }
-
-        const newClip: AudioClip = {
-          id: createId('clip'),
-          projectId: project.id,
-          blob: storedBlob,
-          mimeType: storedMime,
-          duration,
-          trimStart: 0,
-          trimEnd: duration,
-          peaks,
-          createdAt: Date.now(),
-          label: cleanLabel,
-        };
-
-        playerRef.current?.cacheBuffer(newClip.id, decoded);
         if (project.id !== current.current?.project.id) return;
-        edit({ clips: [...clipsRef.current, newClip] }, { end: true });
+        edit({ clips: [...clipsRef.current, ...addedClips] }, { end: true });
         await flush().catch(() => {});
-        showToast(`Importiert: ${cleanLabel}`);
+        showToast(
+          addedClips.length === 1
+            ? `Importiert: ${addedClips[0].label}`
+            : `${addedClips.length} Dateien importiert`,
+        );
       } catch (err) {
         setErrorBanner(
           err instanceof Error
@@ -1149,6 +1190,101 @@ export default function App() {
     showToast('Abschnitt kopiert');
   }, [selectedClip, selectedClipIndex, project, isRecording, clips, edit, showToast]);
 
+  // Starred Favorite Bookmarks on the Timeline
+  const handleToggleBookmarkAtPlayhead = useCallback(() => {
+    const data = current.current;
+    if (!data || isRecording || data.clips.length === 0) return;
+    const total = data.project.totalDuration;
+    const pos = Number(Math.max(0, Math.min(total, livePlayheadRef.current)).toFixed(2));
+    const existing = data.project.bookmarks ?? [];
+    const nearIdx = existing.findIndex((b) => Math.abs(b.time - pos) < 0.75);
+
+    let nextBookmarks: TimelineBookmark[];
+    if (nearIdx >= 0) {
+      nextBookmarks = existing.filter((_, i) => i !== nearIdx);
+      showToast('Favoriten-Stern entfernt', 1400);
+    } else {
+      const bm: TimelineBookmark = {
+        id: createId('bm'),
+        time: pos,
+        createdAt: Date.now(),
+      };
+      nextBookmarks = [...existing, bm].sort((a, b) => a.time - b.time);
+      triggerHaptic(12);
+      showToast(`⭐ Favorit bei ${formatTimeShort(pos)} markiert`, 1600);
+    }
+    publish(
+      {
+        ...data,
+        project: { ...data.project, bookmarks: nextBookmarks, updatedAt: Date.now() },
+      },
+      'edit',
+    );
+  }, [isRecording, publish, showToast]);
+
+  const handleDeleteBookmark = useCallback(
+    (bookmarkId: string) => {
+      const data = current.current;
+      if (!data) return;
+      const nextBookmarks = (data.project.bookmarks ?? []).filter((b) => b.id !== bookmarkId);
+      publish(
+        {
+          ...data,
+          project: { ...data.project, bookmarks: nextBookmarks, updatedAt: Date.now() },
+        },
+        'edit',
+      );
+    },
+    [publish],
+  );
+
+  // Automatically save ONLY a small selected region [startSec .. endSec] as its own standalone project!
+  const handleSaveRegionAsProject = useCallback(
+    async (startSec: number, endSec: number) => {
+      const data = current.current;
+      if (!data || data.clips.length === 0 || endSec <= startSec + 0.1) return;
+      const sliced = sliceTimelineWindow(data.clips, startSec, endSec - startSec);
+      if (sliced.length === 0) return;
+
+      const label = `${data.project.name} (${formatTimeShort(startSec)}-${formatTimeShort(endSec)})`;
+      const newProj = createDefaultProject(label, data.project.folderId ?? null);
+      newProj.audioSettings = { ...data.project.audioSettings };
+      const partClips: AudioClip[] = sliced.map((c) => ({
+        ...c,
+        id: createId('clip'),
+        projectId: newProj.id,
+        createdAt: Date.now(),
+        effects: c.effects ? { ...c.effects } : undefined,
+      }));
+      await saveProjectWithClips(newProj, partClips);
+      await refreshProjectList();
+      triggerHaptic(14);
+      showToast(`Teil gespeichert: ${label}`, 2400);
+    },
+    [refreshProjectList, showToast],
+  );
+
+  // Save ONLY the currently selected clip as its own standalone project in the same folder!
+  const handleSaveSelectedClipAsPart = useCallback(async () => {
+    if (!selectedClip || !project) return;
+    const dur = getClipEffectiveDuration(selectedClip);
+    const label = `${project.name} (Teil ${selectedClipIndex + 1} · ${formatTimeShort(dur)})`;
+    const newProj = createDefaultProject(label, project.folderId ?? null);
+    newProj.audioSettings = { ...project.audioSettings };
+    const partClip: AudioClip = {
+      ...selectedClip,
+      id: createId('clip'),
+      projectId: newProj.id,
+      gapBefore: undefined,
+      createdAt: Date.now(),
+      effects: selectedClip.effects ? { ...selectedClip.effects } : undefined,
+    };
+    await saveProjectWithClips(newProj, [partClip]);
+    await refreshProjectList();
+    triggerHaptic(14);
+    showToast(`Abschnitt als eigene Aufnahme gespeichert!`, 2400);
+  }, [selectedClip, selectedClipIndex, project, refreshProjectList, showToast]);
+
   // Project Management Handlers
   const openProjectById = useCallback(async (projectId: string) => {
     playerRef.current?.stop();
@@ -1173,15 +1309,226 @@ export default function App() {
     setView('recorder');
   }, [flush, publish]);
 
-  const handleCreateProject = useCallback(async () => {
-    await flush();
-    const count = projects.length + 1;
-    const fresh = createDefaultProject(`Voiceover ${count}`);
-    await saveProject(fresh);
-    await refreshProjectList();
-    await openProjectById(fresh.id);
-    showToast('Neues Voiceover erstellt');
-  }, [flush, projects.length, refreshProjectList, openProjectById, showToast]);
+  const handleCreateProject = useCallback(
+    async (folderId: string | null = null) => {
+      await flush();
+      const count = projects.length + 1;
+      const fresh = createDefaultProject(`Voiceover ${count}`, folderId);
+      await saveProject(fresh);
+      await refreshProjectList();
+      await openProjectById(fresh.id);
+      showToast('Neues Voiceover erstellt');
+    },
+    [flush, projects.length, refreshProjectList, openProjectById, showToast],
+  );
+
+  const handleCreateFolder = useCallback(
+    async (name: string) => {
+      await createFolder(name);
+      await refreshProjectList();
+      showToast(`Ordner „${name}“ angelegt`);
+    },
+    [refreshProjectList, showToast],
+  );
+
+  const handleRenameFolder = useCallback(
+    async (folderId: string, name: string) => {
+      await renameFolder(folderId, name);
+      await refreshProjectList();
+      showToast('Ordner umbenannt');
+    },
+    [refreshProjectList, showToast],
+  );
+
+  const handleDeleteFolder = useCallback(
+    async (folderId: string) => {
+      await deleteFolder(folderId);
+      await refreshProjectList();
+      showToast('Ordner entfernt (Aufnahmen behalten)');
+    },
+    [refreshProjectList, showToast],
+  );
+
+  const handleMoveProjectsToFolder = useCallback(
+    async (projectIds: string[], folderId: string | null) => {
+      await moveProjectsToFolder(projectIds, folderId);
+      if (current.current && projectIds.includes(current.current.project.id)) {
+        publish(
+          {
+            ...current.current,
+            project: { ...current.current.project, folderId },
+          },
+          'load',
+        );
+      }
+      await refreshProjectList();
+      showToast(
+        projectIds.length === 1
+          ? 'In Ordner verschoben'
+          : `${projectIds.length} Aufnahmen verschoben`,
+      );
+    },
+    [publish, refreshProjectList, showToast],
+  );
+
+  const handleDeleteMultipleProjects = useCallback(
+    async (projectIds: string[]) => {
+      if (projectIds.length === 0) return;
+      await deleteMultipleProjects(projectIds);
+      const remaining = await listProjects();
+      setProjects(remaining);
+      if (project && projectIds.includes(project.id)) {
+        playerRef.current?.stop();
+        playerRef.current?.clearCache();
+        const next = remaining[0] ?? (await saveProject(createDefaultProject('Neues Voiceover')));
+        const [nextClips, nextMusic] = await Promise.all([
+          getProjectClips(next),
+          getProjectMusic(next.id),
+        ]);
+        const history = await loadHistory(next.id, nextClips, nextMusic);
+        publish({ project: next, clips: nextClips, music: nextMusic, history }, 'load');
+        if (!remaining.length) setProjects([next]);
+        seek(next.totalDuration);
+      }
+      showToast(`${projectIds.length} Aufnahmen gelöscht`);
+    },
+    [project, publish, seek, showToast],
+  );
+
+  // Batch-import multiple audio/video files at once -> each file becomes its own SEPARATE project!
+  const handleBatchImportFiles = useCallback(
+    async (files: File[], folderId: string | null) => {
+      if (files.length === 0) return;
+      setMenuBusyMessage(`Importiere 1/${files.length} …`);
+      let importedCount = 0;
+      try {
+        const ctx = await playerRef.current?.ensureContext();
+        for (let i = 0; i < files.length; i++) {
+          const file = files[i];
+          const cleanName = file.name.replace(/\.[^.]+$/, '').slice(0, 42) || `Import ${i + 1}`;
+          setMenuBusyMessage(`Importiere ${i + 1}/${files.length}: ${cleanName} …`);
+          try {
+            const safeBlob = file.slice(0, file.size, file.type || 'audio/mp4');
+            const decoded = await decodeBlobToAudioBuffer(safeBlob, ctx);
+            if (!Number.isFinite(decoded.duration) || decoded.duration <= 0.05) continue;
+            const peaks = extractWaveformPeaks(decoded);
+
+            const isVideoFile =
+              file.type.startsWith('video/') || /\.(mp4|mov|m4v|3gp|webm)$/i.test(file.name);
+            let storedBlob: Blob = safeBlob;
+            let storedMime = file.type || 'audio/mp4';
+            if (isVideoFile && file.size > 25 * 1024 * 1024) {
+              try {
+                const compactMp3 = await encodeMp3Blob(
+                  {
+                    sampleRate: decoded.sampleRate,
+                    channels: [decoded.getChannelData(0)],
+                    length: decoded.length,
+                    duration: decoded.duration,
+                  },
+                  128,
+                );
+                if (compactMp3.size > 0 && compactMp3.size < safeBlob.size) {
+                  storedBlob = compactMp3;
+                  storedMime = 'audio/mpeg';
+                }
+              } catch {
+                // Keep original blob
+              }
+            }
+
+            const newProj = createDefaultProject(cleanName, folderId);
+            const clip: AudioClip = {
+              id: createId('clip'),
+              projectId: newProj.id,
+              blob: storedBlob,
+              mimeType: storedMime,
+              duration: decoded.duration,
+              trimStart: 0,
+              trimEnd: decoded.duration,
+              peaks,
+              createdAt: Date.now() + i,
+              label: cleanName,
+            };
+            await saveProjectWithClips(newProj, [clip]);
+            importedCount++;
+          } catch {
+            // Skip unreadable file and continue importing the rest
+          }
+        }
+        await refreshProjectList();
+        showToast(
+          importedCount === 1
+            ? '1 Aufnahme separat importiert'
+            : `${importedCount} Aufnahmen separat importiert`,
+        );
+      } finally {
+        setMenuBusyMessage(null);
+      }
+    },
+    [refreshProjectList, showToast],
+  );
+
+  // Batch-export & simultaneously share/download multiple selected projects!
+  const handleBatchExportProjects = useCallback(
+    async (projectIds: string[], format: ExportFormat) => {
+      if (projectIds.length === 0) return;
+      const results: ExportResult[] = [];
+      try {
+        for (let i = 0; i < projectIds.length; i++) {
+          const p = await getProject(projectIds[i]);
+          if (!p) continue;
+          const [pClips, pMusic] = await Promise.all([getProjectClips(p), getProjectMusic(p.id)]);
+          if (pClips.length === 0) continue;
+
+          setMenuBusyMessage(`Exportiere ${i + 1}/${projectIds.length}: ${p.name} …`);
+          const totalDur = pClips.reduce((sum, c) => sum + getClipTimelineSpan(c), 0);
+          const tempCache = new Map<string, AudioBuffer>();
+          let res: ExportResult;
+          if (totalDur > 180) {
+            res = await exportLongTimelineStreaming(
+              pClips,
+              tempCache,
+              p.audioSettings,
+              pMusic,
+              p.name,
+              format,
+              (pct) =>
+                setMenuBusyMessage(
+                  `Exportiere ${i + 1}/${projectIds.length}: ${p.name} (${pct} %)`,
+                ),
+            );
+          } else {
+            const pcm = await mergeClipsToPCM(pClips, tempCache, p.audioSettings, 44100, pMusic);
+            res = await exportPCMToFormat(pcm, p.name, format);
+          }
+          results.push(res);
+        }
+
+        if (results.length === 0) {
+          showToast('Keine Audiodaten in den ausgewählten Projekten.');
+          return;
+        }
+
+        const outcome = await shareMultipleAudioFiles(results).catch(() => 'unsupported' as const);
+        if (outcome === 'shared') {
+          showToast(`${results.length} Dateien geteilt!`);
+        } else if (outcome === 'unsupported') {
+          for (const r of results) {
+            downloadAudioFile(r);
+          }
+          showToast(`${results.length} Dateien heruntergeladen!`);
+        }
+      } catch (err) {
+        setErrorBanner(
+          err instanceof Error ? `Export fehlgeschlagen: ${err.message}` : 'Export fehlgeschlagen.',
+        );
+      } finally {
+        setMenuBusyMessage(null);
+      }
+    },
+    [showToast],
+  );
 
   const handleRenameProject = useCallback(
     async (projectId: string, newName: string) => {
@@ -1252,15 +1599,39 @@ export default function App() {
 
   if (view === 'projects') {
     return (
-      <ProjectsView
-        projects={projects}
-        activeProjectId={project.id}
-        onCreateProject={() => void handleCreateProject()}
-        onOpenProject={(id) => void openProjectById(id)}
-        onRenameProject={(id, name) => void handleRenameProject(id, name)}
-        onDuplicateProject={(id) => void handleDuplicateProject(id)}
-        onDeleteProject={(id) => void handleDeleteProject(id)}
-      />
+      <>
+        <ProjectsView
+          projects={projects}
+          folders={folders}
+          activeProjectId={project.id}
+          busyMessage={menuBusyMessage}
+          onCreateProject={(folderId) => void handleCreateProject(folderId)}
+          onOpenProject={(id) => void openProjectById(id)}
+          onRenameProject={(id, name) => void handleRenameProject(id, name)}
+          onDuplicateProject={(id) => void handleDuplicateProject(id)}
+          onDeleteProject={(id) => void handleDeleteProject(id)}
+          onDeleteMultipleProjects={(ids) => void handleDeleteMultipleProjects(ids)}
+          onCreateFolder={(name) => void handleCreateFolder(name)}
+          onRenameFolder={(id, name) => void handleRenameFolder(id, name)}
+          onDeleteFolder={(id) => void handleDeleteFolder(id)}
+          onMoveProjectsToFolder={(ids, folderId) => void handleMoveProjectsToFolder(ids, folderId)}
+          onBatchImportFiles={(files, folderId) => void handleBatchImportFiles(files, folderId)}
+          onBatchExportProjects={(ids, fmt) => void handleBatchExportProjects(ids, fmt)}
+        />
+        {toast && (
+          <div
+            role="status"
+            className="pointer-events-none fixed top-14 left-1/2 z-50 flex -translate-x-1/2 items-center gap-2.5 rounded-full px-4 py-1.5 text-xs font-medium shadow-lg"
+            style={{
+              backgroundColor: 'var(--bg-elevated)',
+              color: 'var(--text-primary)',
+              border: '1px solid var(--border-strong)',
+            }}
+          >
+            <span>{toast}</span>
+          </div>
+        )}
+      </>
     );
   }
 
@@ -1276,10 +1647,14 @@ export default function App() {
       <input
         ref={importVoiceInputRef}
         type="file"
+        multiple
         accept="audio/*,video/mp4,video/quicktime,.mp3,.wav,.m4a,.aac,.ogg,.opus,.webm,.caf,.aiff,.aif,.flac,.mp4,.mov,.3gp"
         data-testid="import-voice-input"
         className="hidden"
-        onChange={(e) => void handleImportVoiceFile(e.target.files?.[0])}
+        onChange={(e) => {
+          const list = e.target.files ? Array.from(e.target.files) : [];
+          if (list.length > 0) void handleImportVoiceFiles(list);
+        }}
       />
       <input
         ref={importMusicInputRef}
@@ -1551,6 +1926,10 @@ export default function App() {
             isPlaying={isPlaying}
             targetDuration={project.targetDuration}
             canSplitAtPlayhead={Boolean(splitTarget)}
+            bookmarks={project.bookmarks ?? []}
+            onToggleBookmarkAtPlayhead={handleToggleBookmarkAtPlayhead}
+            onDeleteBookmark={handleDeleteBookmark}
+            onSaveRegionAsProject={(s, e) => void handleSaveRegionAsProject(s, e)}
             onSelectClip={selectClip}
             onSelectMusic={() => {
               setSelectedClipId(null);
@@ -1593,6 +1972,7 @@ export default function App() {
               setReplacingClipId((prev) => (prev === selectedClip.id ? null : selectedClip.id))
             }
             onDuplicate={() => void handleDuplicateSelectedClip()}
+            onSaveClipAsPart={() => void handleSaveSelectedClipAsPart()}
             onMoveLeft={() => void handleMoveSelectedClip(-1)}
             onMoveRight={() => void handleMoveSelectedClip(1)}
             onUpdateTrim={(trimStart, trimEnd) => updateSelected({ trimStart, trimEnd })}

@@ -6,12 +6,17 @@ import {
   normalizeVoicePreset,
   type AudioClip,
   type BackgroundMusic,
+  type Folder,
   type Project,
 } from '../types';
 import { createId } from '../utils/format';
 
 interface VoiceCutDB extends DBSchema {
   history: { key: string; value: StoredHistory };
+  folders: {
+    key: string;
+    value: Folder;
+  };
   projects: {
     key: string;
     value: Project;
@@ -29,7 +34,7 @@ interface VoiceCutDB extends DBSchema {
 }
 
 const DB_NAME = 'voicecut-db';
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 const LAST_PROJECT_KEY = 'voicecut_last_project_id';
 
 let dbPromise: Promise<IDBPDatabase<VoiceCutDB>> | null = null;
@@ -43,6 +48,9 @@ export function getDB(): Promise<IDBPDatabase<VoiceCutDB>> {
     dbPromise = openDB<VoiceCutDB>(DB_NAME, DB_VERSION, {
       upgrade(db) {
         if (!db.objectStoreNames.contains('history')) db.createObjectStore('history');
+        if (!db.objectStoreNames.contains('folders')) {
+          db.createObjectStore('folders', { keyPath: 'id' });
+        }
         if (!db.objectStoreNames.contains('projects')) {
           const projectStore = db.createObjectStore('projects', { keyPath: 'id' });
           projectStore.createIndex('by-updated', 'updatedAt');
@@ -60,13 +68,18 @@ export function getDB(): Promise<IDBPDatabase<VoiceCutDB>> {
   return dbPromise;
 }
 
-export function createDefaultProject(name = 'Neues Voiceover'): Project {
+export function createDefaultProject(
+  name = 'Neues Voiceover',
+  folderId: string | null = null,
+): Project {
   const now = Date.now();
   return {
     id: createId('proj'),
     name,
     createdAt: now,
     updatedAt: now,
+    folderId,
+    bookmarks: [],
     clipIds: [],
     totalDuration: 0,
     script: '',
@@ -77,6 +90,87 @@ export function createDefaultProject(name = 'Neues Voiceover'): Project {
     teleprompterSpeed: 28,
     audioSettings: { ...DEFAULT_AUDIO_SETTINGS },
   };
+}
+
+export async function listFolders(): Promise<Folder[]> {
+  const db = await getDB();
+  const all = await db.getAll('folders');
+  return all.sort((a, b) => a.createdAt - b.createdAt);
+}
+
+export async function createFolder(name: string): Promise<Folder> {
+  const db = await getDB();
+  const folder: Folder = {
+    id: createId('fld'),
+    name: name.trim() || 'Neuer Ordner',
+    createdAt: Date.now(),
+  };
+  await db.put('folders', folder);
+  return folder;
+}
+
+export async function renameFolder(folderId: string, newName: string): Promise<Folder | null> {
+  const db = await getDB();
+  const existing = await db.get('folders', folderId);
+  if (!existing) return null;
+  const updated: Folder = { ...existing, name: newName.trim() || existing.name };
+  await db.put('folders', updated);
+  return updated;
+}
+
+export async function deleteFolder(folderId: string): Promise<void> {
+  const db = await getDB();
+  const allProjects = await db.getAll('projects');
+  const tx = db.transaction(['folders', 'projects'], 'readwrite');
+  await tx.objectStore('folders').delete(folderId);
+  for (const p of allProjects) {
+    if (p.folderId === folderId) {
+      await tx.objectStore('projects').put({ ...p, folderId: null, updatedAt: Date.now() });
+    }
+  }
+  await tx.done;
+}
+
+export async function moveProjectsToFolder(
+  projectIds: string[],
+  folderId: string | null,
+): Promise<void> {
+  if (projectIds.length === 0) return;
+  const db = await getDB();
+  const tx = db.transaction('projects', 'readwrite');
+  for (const id of projectIds) {
+    const p = await tx.store.get(id);
+    if (p) {
+      await tx.store.put({ ...p, folderId, updatedAt: Date.now() });
+    }
+  }
+  await tx.done;
+}
+
+export async function deleteMultipleProjects(projectIds: string[]): Promise<void> {
+  for (const id of projectIds) {
+    await deleteProject(id);
+  }
+}
+
+export async function saveProjectWithClips(
+  project: Project,
+  clips: AudioClip[],
+): Promise<Project> {
+  const db = await getDB();
+  const tx = db.transaction(['projects', 'clips'], 'readwrite');
+  for (const clip of clips) {
+    await tx.objectStore('clips').put(clip);
+  }
+  const updatedProject: Project = hydrateProject({
+    ...project,
+    clipIds: clips.map((c) => c.id),
+    totalDuration: clips.reduce((sum, c) => sum + getClipTimelineSpan(c), 0),
+    updatedAt: Date.now(),
+  });
+  await tx.objectStore('projects').put(updatedProject);
+  await tx.done;
+  return updatedProject;
 }
 
 const SESSION_PROJECT_KEY = 'voicecut_session_project_id';

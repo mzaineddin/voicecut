@@ -11,6 +11,7 @@ import {
   RotateCcw,
   Sparkles,
   Copy,
+  BookmarkPlus,
 } from 'lucide-react';
 import {
   getClipEffectiveDuration,
@@ -38,6 +39,7 @@ interface ClipActionBarProps {
   onStopPlay: () => void;
   onToggleReplace: () => void;
   onDuplicate: () => void;
+  onSaveClipAsPart?: () => void;
   onMoveLeft: () => void;
   onMoveRight: () => void;
   onUpdateTrim: (trimStart: number, trimEnd: number) => void;
@@ -70,6 +72,7 @@ export const ClipActionBar: React.FC<ClipActionBarProps> = ({
   onStopPlay,
   onToggleReplace,
   onDuplicate,
+  onSaveClipAsPart,
   onMoveLeft,
   onMoveRight,
   onUpdateTrim,
@@ -263,6 +266,23 @@ export const ClipActionBar: React.FC<ClipActionBarProps> = ({
           <Copy size={15} />
           <span>Kopieren</span>
         </button>
+
+        {onSaveClipAsPart && (
+          <button
+            type="button"
+            data-testid="clip-save-part-btn"
+            onClick={onSaveClipAsPart}
+            aria-label="Nur diesen Abschnitt als eigene Aufnahme speichern"
+            className="flex flex-col items-center justify-center gap-1 rounded-xl py-2 text-[11px] font-medium transition-colors"
+            style={{
+              backgroundColor: 'rgba(245, 184, 46, 0.16)',
+              color: '#f5b82e',
+            }}
+          >
+            <BookmarkPlus size={15} />
+            <span>Als Teil</span>
+          </button>
+        )}
 
         <button
           type="button"
